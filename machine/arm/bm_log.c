@@ -381,13 +381,13 @@ static void jit_lines(void)
    where a start stops is in there */
 extern char bm_klog_head[65536], bm_klog_tail[65536];
 extern volatile uint32_t bm_klog_head_n, bm_klog_tail_n;
-static char *out;
+static char *out;                   /* the protocol's last part sector and what follows it */
 static uint32_t with_kernel(void)
 {
-    if (!out) out = tlsf_malloc(tlsf, TXT_CAP + 2u * 65536u + 16384u + 512u);
+    uint32_t at = txt_len & ~511u, n = txt_len - at;
+    if (!out) out = tlsf_malloc(tlsf, 2u * 65536u + 16384u + 1024u);
     if (!out) return 0;
-    uint32_t n = txt_len;
-    memcpy(out, txt, n);
+    memcpy(out, txt + at, n);
     static const char h1[] = "\r\n--- Kernel-Meldungen (Start) ---\r\n";
     memcpy(out + n, h1, sizeof h1 - 1); n += sizeof h1 - 1;
     uint32_t hn = bm_klog_head_n, tn = bm_klog_tail_n;
@@ -410,26 +410,24 @@ static uint32_t with_kernel(void)
 static int log_force;
 void bm_log_service(void);
 
-/* write only what changed since the last time. Before, the whole file
-   (up to 1 MB) was cut to nothing and written anew every 5 s: with a long
-   log that held core 2 (WLAN, Bluetooth, the file system lock) for seconds -
-   the mouse stood still every 5 s, Bluetooth lost reports, the Amiga's own
-   hard disk waited. The protocol at the front only grows, so in the end
-   just the tail goes to the card. */
-static char *prev;
-static uint32_t prev_len;
-static int log_write(bm_file_t *f, const char *data, uint32_t len)
+/* write only what is new. The protocol at the front only grows (put), so what
+   the card has of it stays as it is; from the sector where it ended last time
+   on, the file is written again: the new lines and the kernel's messages
+   behind them. This needs no copy of the file in memory. Before, it kept two
+   (1.2 MB each), and when there was no room for them - the A500 kernel with
+   1 MB chip RAM and floppies - the whole file was written anew every 10 s:
+   for seconds, with the file system locked, so F12 stood still. */
+static uint32_t on_card;            /* bytes of the protocol the file has */
+static int log_write(bm_file_t *f)
 {
-    if (!prev) prev = tlsf_malloc(tlsf, TXT_CAP + 2u * 65536u + 16384u + 512u);
-    if (!prev) return bm_fat_rewrite(f, data, len);
-    uint32_t m = len < prev_len ? len : prev_len, d = 0;
-    while (d < m && data[d] == prev[d]) d++;
-    if (d == len && len == prev_len) return 0;                 /* nothing new */
-    d &= ~511u;                                                /* whole sectors */
-    int r = bm_fat_write_at(f, d, data + d, len - d);
+    uint32_t d = on_card & ~511u, whole = txt_len & ~511u;
+    uint32_t n = with_kernel();                                /* 0: no memory, the protocol alone */
+    int r = whole > d ? bm_fat_write_at(f, d, txt + d, whole - d) : 0;
+    if (!r) r = n ? bm_fat_write_at(f, whole, out, n)
+                  : bm_fat_write_at(f, whole, txt + whole, txt_len - whole);
+    uint32_t len = n ? whole + n : txt_len;
     if (!r && f->size > len) r = bm_fat_truncate(f, len);
-    if (!r) { memcpy(prev + d, data + d, len - d); prev_len = len; }
-    else prev_len = 0;                                         /* next time: all of it */
+    on_card = r ? 0 : txt_len;
     return r;
 }
 /* core 2, before switching off: write the file now */
@@ -488,7 +486,6 @@ void bm_log_service(void)
             }
         }
         drain();
-        uint32_t n = with_kernel();
-        if (log_write(&f, out ? out : txt, out ? n : txt_len) != 0) state = -1;
+        if (log_write(&f) != 0) state = -1;
     }
 }

@@ -2,6 +2,10 @@
 
 Newest version at the top. Each section can be copied as it is into the text of a release.
 
+## v1.57-a500.1 (this fork)
+
+- **F12 no longer stands still for seconds while the log is on** (`amiga/sys/log.txt`), A500: the log kept two copies of its file in memory. The A500 kernel had no room for them and wrote the whole file anew every 5 to 10 seconds, and F12 waited for the card - longer the longer the session. Now only what is new is written, without the copies (`bm_log.c`). The kernel's own messages are in the A500's log again. Without a `log.txt` nothing changes. Tested on the PC and in QEMU, not yet on a Pi.
+
 ## v1.57-a500 (this fork)
 
 Pi4000 v1.57 with the changes listed under v1.58 below, and:
