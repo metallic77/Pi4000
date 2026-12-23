@@ -89,6 +89,10 @@ int aga_use_mmu    = 0;      /* aga.mmu: stari MMU-remap put, ostavljen za A/B *
 int aga_irqhold    = 0;      /* 2W_Amiga: cmdline aga.irqhold (test), see the catch-up below */
 int aga_sleep      = 1;      /* BM-Amiga: timed waits sleep by default (aga_glue.h); cmdline aga.nosleep turns it off */
 uint32_t aga_nap_min = 0xFFFFFFFFu;   /* preostali ticks ispod kojih timed wait spinna (aga_evstream_on) */
+#ifdef A500_MODE
+void a500_nap_on(void) { aga_evstream_on(); }   /* 2W_Amiga: for a500_kernel.cpp */
+void a500_nap(void) { aga_nap(); }
+#endif
 static volatile uint32_t last_chip_wr;   /* overlay: zadnja chip RAM adresa koju je 68k pisao */
 volatile int aga_chip_redirect = 0;   /* no-MMU: poslužuj redirect_lo..redirect_hi iz chip_va u abort handleru */
 static uint32_t redirect_lo, redirect_hi;   /* prozor; sandbox koristi cijeli chip RAM */
@@ -978,6 +982,11 @@ static inline void whd_trace_push(int wr, uint32_t reg, int size,
         __atomic_store_n(&whd_trace_armed, 0u, __ATOMIC_RELEASE);
 }
 
+#ifdef A500_MODE
+extern int  a500_init(aga_t *a, uint8_t *chip, uint32_t bytes), a500_wants_start(void), a500_led(void);
+extern void a500_drain(void), a500_stop(void), a500_start(void), a500_step(int cck, int paused);
+extern void a500_disk_index(void), a500_state(uint32_t *pc, uint32_t *sr), emu68_set_pc_sr(uint32_t pc, uint16_t sr);
+#endif
 static volatile int frame_pending;
 
 static void hook_frame(void *u)
@@ -994,8 +1003,12 @@ static void hook_frame(void *u)
 static void hook_disk_index(void *user, int drive)
 {
     (void)user;(void)drive;
+#ifdef A500_MODE
+    a500_disk_index();
+#else
     extern void frf_vcia_disk_index_request(void);
     frf_vcia_disk_index_request();
+#endif
 }
 
 static void hook_line(void *u, int y, int page, const uint32_t *line)
@@ -1120,6 +1133,9 @@ int aga_glue_init(uint8_t *chipram_va, uint32_t size, uint8_t *fb_va, uintptr_t 
     }
 #endif
 
+#ifdef A500_MODE
+    if (a500_init(aga, chip_va, size)) return -1;
+#endif
     aga_enabled = enable;
     kprintf("[AGA] chipset core ready, %d KB chip RAM at %p, %s\n", size >> 10, chip_va,
             enable ? "machine mode" : "parked (sandbox available)");
@@ -2309,7 +2325,13 @@ static inline uint64_t cntfrq(void)
     return v;
 }
 
+#ifdef A500_MODE
+/* 2W_Amiga: the cycle-exact A500 (a500/a500_kernel.cpp): 68000 and chipset
+   together on core 3, in bigger steps - nothing outside looks at the beam */
+#define CHUNK_CCK 64
+#else
 #define CHUNK_CCK 8      /* colour clockova po pacing stepu (~2.3 us) */
+#endif
 
 /* ---- libc shims za core (Emu68 nema malloc/free) -------------------------- */
 extern void *tlsf;
@@ -2842,7 +2864,12 @@ void aga_chipset_main(void)
        u realnom vremenu s emuliranog vertical blanka, pa burst zbije njezine
        note startove naspram emulirane Paule (Banshee, 2026-09-14). Pi 4 nikad
        ne padne tako daleko. */
+#ifdef A500_MODE
+    const int skip_ok = 0;                  /* every picture is drawn, by core 0 */
+    uint32_t a500_batch = 0;
+#else
     const int skip_ok = aga_pi3_mode();
+#endif
     int skip_want = 0;
     int last_real_ipl = 0;
     uint32_t blit_prev = 0;   /* akumuliraj deltu, da zeroiranje `blits` ostane */
@@ -3004,6 +3031,17 @@ void aga_chipset_main(void)
                what this is tried against. */
             if (aga_irqhold && aga_get_ipl(aga)) floor_t = chunk_at + (inc >> 32);
             uint64_t target = next_ticks > floor_t ? next_ticks : floor_t;
+#ifdef A500_MODE
+            /* 2W_Amiga: the 68000 is part of the step, nothing on the Amiga
+               side can see when a step really runs. So four steps (72 us) back
+               to back and one wait: an 18 us step left no wait long enough to
+               sleep in, and the core spun all the time it had nothing to do. */
+            if (++a500_batch & 3u) target = 0;
+            else {
+                floor_t = chunk_at + (((inc >> 32) * 4u) >> ((cntvct() > next_ticks + freq / 500) ? 2 : 1));
+                target = next_ticks > floor_t ? next_ticks : floor_t;
+            }
+#endif
             /* BM-Amiga, power saving: while the 68k leaves the chipset alone
                (AmigaOS asleep on STOP between two vblanks, 2 ms without a
                chip RAM or register access), run 32 steps (~74 us) back to
@@ -3101,10 +3139,25 @@ void aga_chipset_main(void)
         {
             extern void frf_vcia_service(void);
             static uint32_t frf_cia_div;
-            if ((++frf_cia_div & 31u) == 0u)
+            if ((++frf_cia_div & (256u / CHUNK_CCK - 1u)) == 0u)
                 frf_vcia_service();
             /* Pi4000: the Bluetooth UART's 16-byte FIFO, every ~20 us (bm_bt.c) */
-            if ((frf_cia_div & 3u) == 0u) { extern void bm_bt_rx_drain(void); bm_bt_rx_drain(); }
+            if (CHUNK_CCK > 8 || (frf_cia_div & 3u) == 0u) { extern void bm_bt_rx_drain(void); bm_bt_rx_drain(); }
+        }
+#endif
+#ifdef A500_MODE
+        int a500_paused;
+        {   /* the reset keys and the menu's reset: ROM again, RAM and disks stay */
+            extern int frf_vcia_guest_soft_reset_take(void), frf_osd_cpu_pause_take(void);
+            extern void frf_vcia_guest_soft_reset_hardware(void);
+            int rst = frf_vcia_guest_soft_reset_take();
+            if (rst || a500_wants_start()) {
+                a500_stop();
+                if (rst) frf_vcia_guest_soft_reset_hardware();      /* takes the lock itself */
+                lock(); a500_start(); unlock();
+            }
+            a500_paused = frf_osd_cpu_pause_take();
+            cpu_activity++;                 /* the 68000 is part of the step: never a batch below */
         }
 #endif
         lock();
@@ -3148,6 +3201,8 @@ void aga_chipset_main(void)
             uint64_t dc = cntvct() - c0;
             cyc_acc += dc; if (dc > cyc_max) cyc_max = dc;
         }
+#elif defined(A500_MODE)
+        a500_step(CHUNK_CCK, a500_paused);
 #else
         aga_run_cycles(aga, CHUNK_CCK);
 #endif
@@ -3170,7 +3225,11 @@ void aga_chipset_main(void)
            acknowledgeom; lanac se zaustavio, main loop čekao zauvijek svoj
            done flag, i light efekt, whirlwind i tunnel nikad se nisu pojavili
            dok je glazba svirala dalje. */
+#ifdef A500_MODE
+        if (0) {                            /* the exact core ends its blits itself */
+#else
         if (aga_blit_pending(aga)) {
+#endif
             uint64_t now = cntvct();
             if (!blit_due) {
                 /* aga_blit_fast (agaboot BLITTIMING FAST): fiksni delay iz 1.101, za A/B testove */
@@ -3562,6 +3621,11 @@ void aga_chipset_main(void)
                 }
             }
             uint64_t t0 = cntvct();
+#ifdef A500_MODE
+            a500_drain();                   /* core 0 has drawn the picture's last lines */
+            aga_hdmi_led(a500_led());
+            { uint32_t pc, sr; a500_state(&pc, &sr); emu68_set_pc_sr(pc, (uint16_t)sr); }
+#endif
             aga_video_set_window(wmode, wx, wy, ww, wh);
             {   /* što je core napravio od framea - woven, PAL ili NTSC - i pacing
                    clock za standard od sad */
@@ -3789,7 +3853,7 @@ void aga_chipset_main(void)
               aga_diag_max(AGA_D_STAT_US_WORST, (uint32_t)((stat_max * 1000000u) / freq)); }
         }
         /* audio: every 1024 chunks (~2.3 ms) pull the emulated mix and stream it to the real Paula */
-        if ((aga_loop_stop == 0 || aga_loop_stop == 5) && ++audio_countdown >= 1024) {
+        if ((aga_loop_stop == 0 || aga_loop_stop == 5) && ++audio_countdown >= 8192 / CHUNK_CCK) {
             audio_countdown = 0;
             int maxf;
             int16_t *buf = aga_audio_scratch(&maxf);
@@ -4372,6 +4436,9 @@ void aga_machine_reset(void)
    changes are logged - word, old, new, with the 68k's PC as last seen. */
 void aga_lowchip_watch(void)
 {
+#ifdef A500_MODE
+    return;                         /* the exec 1.3 of the A500 lives there */
+#endif
     static uint32_t copy[(0x1000 - 0x400) / 4];
     static int have, events;
     static uint64_t next;

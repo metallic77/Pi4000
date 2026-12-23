@@ -444,6 +444,23 @@ struct aga {
     aga_slot_t *trace[2];       /* trace remains independently double buffered */
     int trace_cur, trace_done;
 #endif
+#ifdef A500_EXACT               /* 2W_Amiga: cycle-exact 68000 mode (a500_bus.h) */
+    uint64_t xbusy[4];          /* bit h + 1: colour clock h of this line is taken by DMA (bit 0: the last
+                                   line's last clock). Refresh, audio and the bitplanes for the whole line
+                                   ahead; copper, sprites and the blitter as they take theirs */
+    uint64_t xfix[4];           /* refresh and audio alone, same bits */
+    uint64_t xmap[4];           /* the last whole-line bitplane map (pf_x_map), clock h = bit h */
+    uint32_t xmap_key;
+    int xev, xcop;              /* next clock something happens in, next one the copper can act in */
+    uint32_t xspr;              /* sprite slots left to step on this line, bit k = clock $19 + 2k */
+    uint8_t xaud, xaud_next;    /* channels whose audio DMA slot is used on this / the next line */
+    uint8_t xcpu_wait;          /* colour clocks the 68000 has been kept waiting */
+    uint8_t xblt_cyc, xblt_phase;
+    uint32_t xblt_words;        /* words the running blit has left */
+    struct xrender *xr;         /* the lines are drawn on another core (aga_x_render_start) */
+    int xpal_dirty, xpal_here;  /* the palette must go to it whole; it is in the job being filled */
+    uint16_t xcon[5];           /* BPLCON0-4 as the line began */
+#endif
 };
 
 /* Record a DMA slot. Compiled out entirely unless AGA_TRACE is defined. */
@@ -458,6 +475,9 @@ static inline void aga_trace_at(aga_t *a, int hpos, uint8_t type, uint16_t reg, 
 #else
     (void)a; (void)hpos; (void)type; (void)reg; (void)addr;
 #endif
+#ifdef A500_EXACT
+    if (hpos == a->hpos) a->xbusy[(hpos + 1) >> 6] |= 1ull << ((hpos + 1) & 63);
+#endif
 }
 
 /* A short line's length: every PAL line, and the NTSC lines without LOL.
@@ -465,6 +485,13 @@ static inline void aga_trace_at(aga_t *a, int hpos, uint8_t type, uint16_t reg, 
    same answer whichever kind of line it was written on: a DDFSTOP of $E4 is
    past the last colour clock of a long NTSC line ($E3) too (calcdiw). */
 static inline int aga_short_line(const aga_t *a) { return a->maxhpos - a->lol; }
+
+#ifdef A500_EXACT
+static inline int x_busy(const aga_t *a, int h) { h++; return (int)((a->xbusy[h >> 6] >> (h & 63)) & 1); }
+void pf_x_map(aga_t *a, int whole);
+void cop_x_step(aga_t *a, int h);
+void aga_x_render_drain(aga_t *a);
+#endif
 
 /* custom.c */
 void aga_intreq_set(aga_t *a, uint16_t bits);
@@ -556,6 +583,9 @@ static inline void chip_wr16(aga_t *a, uint32_t addr, uint16_t v)
     a->chip[(addr + 1) & a->chipmask] = (uint8_t)v;
 }
 
+#ifdef A500_EXACT
+extern int aga_x_ecs;                    /* 2W_Amiga: ECS chips instead of OCS (custom.c) */
+#endif
 #define GET_RES(con0)     (((con0) & BPLCON0_SHRES) ? RES_SHRES : ((con0) & BPLCON0_HIRES) ? RES_HIRES : RES_LORES)
 #define GET_PLANES(con0)  (((((con0) >> 12) & 7) | (((con0) & BPLCON0_BPU3) >> 1)))
 

@@ -1,0 +1,42 @@
+; 2W_Amiga - Amiga 500, cycle exact (kernel-pi3-a500.img)
+; 68000 and chipset in step, 512 KB Slow RAM.
+; Pi4000 reads:
+;   kickstart_rom_file  file in amiga/rom. Empty = Kickstart 1.3 (found by
+;                       its contents, whatever its name)
+;   ntsc                false = PAL (50 Hz), true = NTSC (60 Hz)
+;   chipset             ocs or ecs
+;   chipmem_size        1 = 512 KB, 2 = 1 MB (then the chipset is ecs)
+;   cpu_multiplier      2 = 68000 at 7 MHz (A500), 4 = 14, 8 = 28, 16 = 56.
+;                       Chip and slow RAM stay as slow as they are
+;   nr_floppies         drives connected, 1 to 4
+;   floppy0..floppy3    ADF from amiga/adf inserted at the start
+;   bm_turbo            0 = floppies at real speed, 1 = fast
+;   bm_*                display settings (F11 -> Save)
+; To change settings: F11. Back to the A4000: F11, System, Amiga model, Save.
+
+config_description=Amiga 500 (cycle exact)
+config_hardware=true
+
+kickstart_rom_file=
+kickstart_ext_rom_file=
+
+chipset_compatible=A500
+chipset=ocs
+ntsc=false
+cpu_model=68000
+cpu_multiplier=2
+
+chipmem_size=1
+bogomem_size=2
+fastmem_size=0
+z3mem_size=0
+
+nr_floppies=2
+floppy0=
+floppy1=
+floppy2=
+floppy3=
+bm_turbo=0
+
+joyport0=mouse
+joyport1=joy0

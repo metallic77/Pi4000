@@ -1,4 +1,11 @@
-# Pi4000
+# Pi4000 – fork with a cycle-exact Amiga 500
+
+> **This is a fork** of [simplemusic-repo/Pi4000](https://github.com/simplemusic-repo/Pi4000)
+> (branch `a500-support`). It adds a second machine for the Pi 3 family and the
+> Zero 2 W: an **Amiga 500** with a cycle-exact 68000 and OCS/ECS chipset, chosen
+> with **F11 → System → Amiga model**. See **[docs/A500.md](docs/A500.md)**.
+> The original project does not include or support it: please report A500
+> problems here, not there. Everything below is the original README.
 
 <p align="center">
   <a href="https://pi4000.com/"><b>🌐&nbsp;pi4000.com</b></a> – the website with all guides:
@@ -353,6 +360,7 @@ also on Windows (WSL): [docs/BUILDING.md](docs/BUILDING.md); setting up the card
 PI=3 scripts/build-kernel.sh                         # kernel for Pi 3 / Zero 2 W
 PI=4 scripts/build-kernel.sh                         # kernel for Pi 4 / 400
 PI=500 scripts/build-kernel.sh                       # kernel for Pi 500
+A500=1 PI=3 scripts/build-kernel.sh                  # this fork: the A500 for Pi 3 / Zero 2 W
 scripts/build-initramfs.sh work/amiga/rom/kick31.rom # built-in default ROM
 scripts/make-image.sh                                # SD image into work/out/
 ```

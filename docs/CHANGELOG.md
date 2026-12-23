@@ -2,6 +2,15 @@
 
 Newest version at the top. Each section can be copied as it is into the text of a release.
 
+## v1.57-a500 (this fork)
+
+Pi4000 v1.57 with the changes listed under v1.58 below, and:
+
+- **A cycle-exact Amiga 500** for the Pi 3 family and the Zero 2 W ([A500.md](A500.md)): a kernel of its own, chosen with F11 → System → Amiga model. 68000 (Moira) and chipset in step; OCS with 512 KB or ECS with 1 MB chip RAM, 512 KB slow RAM, 68000 at 7, 14, 28 or 56 MHz, up to four floppy drives. ECS, 1 MB and the faster 68000 have been tested on a PC and in QEMU, not yet on a Pi.
+- **Changing floppies with F12** while another disk is in the drive: when there is no memory for a second image, the new disk takes over the old one's (before: "Could not read the image"). The drive's head stays where it was. ADFs of 79 to 84 cylinders are listed too, and "no memory" and "not an 880 KB ADF" have messages of their own.
+- **Analog sticks:** a first reading at the very end of the range is no longer taken as the centre.
+- **F11** opens on the area used last, and the Pi clock moves in 5 % steps.
+
 ## v1.58
 
 - **Raster splits written by the CPU at the end of a line** (contributed by nobody, English Amiga Board): Lionheart's copper interrupt handler waits for the beam at h $D5 and then writes the bitplane pointers (BPLxPT) for the next band. On a 68000 those writes land after the line's last fetch block; with the JIT they came a few colour clocks earlier, inside it, and the last fetch and the modulo were added on top of the new pointer - cloud bands flashed, water tiles jumped. A CPU write (not the copper's) to BPLxPT inside the last fetch block now waits until that fetch has ended (`playfield.c`), and the power-saving batches no longer run the beam on while an interrupt is pending (`aga_glue.c`). It helps but does not cure everything in Lionheart. The log counts where in the line such writes land, and copper interrupts that found the previous one still pending; `aga.irqhold` on the command line (off, experimental) also stops the catch-up while an interrupt is pending. Same pixels as before on the chipset fuzz test (3000 random screens) and in the host tests.

@@ -588,6 +588,30 @@ if(AGA_PISTORM)
     set_source_files_properties(${AGA_CORE_SRC} ${AGA_PISTORM}/arm/aga_glue.c ${AGA_PISTORM}/arm/aga_hvs.c ${AGA_PISTORM}/arm/aga_audio.c ${AGA_PISTORM}/arm/aga_diag.c ${AGA_PISTORM}/arm/aga_rgbout.c ${AGA_PISTORM}/arm/aga_hdmi.c ${AGA_PISTORM}/arm/aga_pwm.c
         PROPERTIES COMPILE_FLAGS "-Wno-error -Wno-unused-parameter -Wno-unused-function")
 
+    # 2W_Amiga: for a run in QEMU (a500/pi/kq.sh), never for the card
+    option(QEMU_TEST "no output to pins, which QEMU has not mapped early on" OFF)
+    if(QEMU_TEST)
+        set_property(SOURCE src/raspi/support_rpi.c APPEND PROPERTY COMPILE_DEFINITIONS QEMU_TEST=1)
+    endif()
+    # A500_MODE (2W_Amiga): the cycle-exact A500 - 68000 (Moira, MIT) and OCS
+    # chipset in step on core 3, core 0 draws; the JIT never starts. The files
+    # are in machine/a500 (a500_kernel.cpp, moira/Moira); build with A500=1.
+    option(A500_MODE "2W_Amiga: cycle-exact A500 instead of the JIT" OFF)
+    if(A500_MODE)
+        set(A500 ${AGA_PISTORM}/a500)
+        file(GLOB A500_MOIRA ${A500}/moira/Moira/*/*.cpp)
+        list(APPEND A500_MOIRA ${A500}/moira/Moira/Moira.cpp ${A500}/moira/Moira/MoiraCore68000.cpp ${A500}/moira/Moira/MoiraDebugger.cpp)
+        target_sources(Emu68.elf PRIVATE ${A500}/a500_kernel.cpp ${A500}/a500_nolib.c ${A500_MOIRA})
+        target_compile_definitions(Emu68.elf PRIVATE A500_MODE=1)
+        set(A500_CXX -w -std=c++20 -fno-freestanding -fexceptions -frtti -fno-threadsafe-statics -fno-stack-protector
+            -U_FORTIFY_SOURCE -DNDEBUG -DMOIRA_PRECISE_TIMING=true -DMOIRA_VIRTUAL_API=false
+            -DMOIRA_EMULATE_ADDRESS_ERROR=true -DMOIRA_EMULATE_FC=false -DMOIRA_ENABLE_DASM=false
+            -DMOIRA_EMULATE_ICACHE=false -DMOIRA_EMULATE_DCACHE=false -I${A500}/moira/Moira -I${A500})
+        set_source_files_properties(${A500_MOIRA} PROPERTIES COMPILE_OPTIONS "${A500_CXX}")
+        set_source_files_properties(${A500}/a500_kernel.cpp PROPERTIES COMPILE_OPTIONS "${A500_CXX};-fno-access-control")
+        set_property(SOURCE ${AGA_CORE_SRC} APPEND PROPERTY COMPILE_DEFINITIONS A500_EXACT=1)
+    endif()
+
     # BM-Amiga: Amiga models (.uae), Kickstart, ADFs and settings from the
     # FAT32 data partition - SD access (Pi 3 SDHOST), FAT32, config.
     if(FRF_VIRTUAL_AGA)

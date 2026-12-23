@@ -25,6 +25,9 @@ if [[ -z "${PI:-}" ]]; then
     exit $?
 fi
 OUT_IMG="$BUILD_DIR/Emu68-pi$PI.img"
+# 2W_Amiga: A500=1 - the cycle-exact A500 kernel (Pi 3 / Zero 2 W only)
+A500="${A500:-}"
+[[ -n "$A500" ]] && OUT_IMG="$BUILD_DIR/Emu68-pi$PI-a500.img"
 
 DEBUG="${1:-${DEBUG:-0}}"
 BUILD_TYPE="Release"
@@ -50,7 +53,7 @@ if ! command -v cmake &>/dev/null; then
     exit 1
 fi
 
-CMAKE_BUILD="$BUILD_DIR/cmake-build-pi$PI"
+CMAKE_BUILD="$BUILD_DIR/cmake-build-pi$PI${A500:+-a500}"
 PI5_OPTS=""
 [[ "$PI" == "500" ]] && PI5_OPTS="-DAGA_PI5=ON"
 [[ "$PI" == "500-qemu" ]] && PI5_OPTS="-DAGA_PI5=ON -DAGA_PI5_QEMU=ON"   # scripts/test-pi500-amiga-qemu.sh
@@ -93,7 +96,8 @@ cmake -S "$SRC_DIR/Emu68" -B "$CMAKE_BUILD" \
     -DAGA_DIAG=OFF \
     -DAGA_PROBES=OFF \
     -DFRF_USB_DIAG_HOLD=OFF \
-    -DEMU68_SKIP_PPC_ROM=ON \
+    -DEMU68_SKIP_PPC_ROM=ON -DQEMU_TEST=${QEMU_TEST:-OFF} \
+    -DA500_MODE=$([ -n "$A500" ] && echo ON || echo OFF) \
     -DEMU68_SKIP_FIRMWARE=ON \
     2>&1 | tail -5
 

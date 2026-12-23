@@ -326,6 +326,9 @@ static void blit_start(aga_t *a, int hsize, int vsize)
        BSH 12 je maska $000F, kojom Arteov rotirajući logo spaja svaki
        stupac u svoju riječ. */
     b->aold = b->bold = 0;
+#ifdef A500_EXACT
+    pf_sync(a, a->hpos + 1);           /* the line's fetch first: the blit may write what it reads */
+#endif
     a->blit_count++;
     a->perf[7]++;
     a->perf[0] += (b->con1 & BLTCON1_LINE) ? (uint32_t)vsize : (uint32_t)hsize * (uint32_t)vsize;
@@ -353,9 +356,25 @@ static void blit_start(aga_t *a, int hsize, int vsize)
      * handshake i to hardver ionako radi. Ono i BBUSY u DMACONR-u i
      * copperovo čekanje na BLTDONE čini ispravnima, a oboje već čita
      * b->busy. */
+#ifdef A500_EXACT
+    {   /* the data is done; the bus slots it takes are played out by aga_x_step */
+        static const uint8_t cyc[16] = { 2,2,2,3, 3,3,3,4, 2,2,2,3, 3,3,3,4 };
+        int line = b->con1 & BLTCON1_LINE;
+        unsigned ch = (b->con0 >> 8) & 0xF;
+        a->xblt_cyc = line ? 4 : cyc[ch];
+        if (!line && (b->con1 & 0x18) && (ch & 1) && !(ch & 2)) a->xblt_cyc++;
+        a->xblt_phase = 0;
+        a->xblt_words = (uint32_t)(line ? 1 : hsize) * (uint32_t)vsize + 1;
+        return;
+    }
+#endif
     if (a->cfg.blit_immediate) blit_finish(a);
     else                       b->irq_cck = 1;   /* na čekanju; glue mu mjeri vrijeme */
 }
+
+#ifdef A500_EXACT
+void blit_x_done(aga_t *a) { if (a->blt.busy) blit_finish(a); }
+#endif
 
 /* Čeka li blit da bude prijavljen završenim? */
 int aga_blit_pending(aga_t *a)

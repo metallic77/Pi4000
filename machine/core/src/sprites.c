@@ -65,6 +65,9 @@ void spr_expand_res(aga_t *a)
 static void spr_update_posctl(aga_t *a, int n)
 {
     sprite_t *s = &a->spr[n];
+#ifdef A500_EXACT
+    s->ctl &= aga_x_ecs ? 0xFFF7 : 0xFF87;    /* no V9 and half pixels on OCS, no quarter ones on ECS */
+#endif
     /* xpos u shres pikselima (4 po lores pikselu), DIW koordinate */
     s->xpos = (((s->pos & 0xFF) << 1) | (s->ctl & 1)) << 2;
     s->xpos |= (s->ctl >> 3) & 3;

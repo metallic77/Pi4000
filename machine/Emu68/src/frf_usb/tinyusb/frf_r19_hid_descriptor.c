@@ -252,7 +252,7 @@ static struct {
   const struct frf_hid_map *m;
   int32_t c[CAL_AXES],lo[CAL_AXES],hi[CAL_AXES],prev[CAL_AXES];
   int8_t dir[CAL_AXES];            /* direction now held, for the hysteresis */
-  uint8_t seen[CAL_AXES];
+  uint8_t seen[CAL_AXES],told[CAL_AXES];   /* told: directions already in the log */
 } cal[CAL_MAPS];
 static void cal_forget(const struct frf_hid_map *m) {
   for(unsigned i=0;i<CAL_MAPS;++i) if(cal[i].m==m) cal[i].m=0;
@@ -267,7 +267,11 @@ static int axis_direction(const struct frf_hid_map *m,int a,int32_t v,int32_t mi
   for(unsigned i=0;i<CAL_MAPS && s==CAL_MAPS;++i)
     if(!cal[i].m) { s=i; cal[i].m=m; for(int k=0;k<CAL_AXES;++k) cal[i].seen[k]=0; }
   if(s==CAL_MAPS) return scale_direction(v,min,max);
+  /* a first reading at the very end is no rest position (an adapter that has
+     not measured yet, or an axis with nothing on it): wait for a real one */
+  if(!cal[s].seen[a] && (v<=min+1 || v>=max-1)) return 0;
   if(!cal[s].seen[a]) {
+    cal[s].told[a]=0;
     cal[s].c[a]=cal[s].lo[a]=cal[s].hi[a]=cal[s].prev[a]=v; cal[s].seen[a]=1; cal[s].dir[a]=0;
     extern void kprintf(const char*,...) __attribute__((weak));   /* host tests have none */
     static const char *const nm[CAL_AXES]={"X","Y","Z","Rx"};
@@ -291,6 +295,11 @@ static int axis_direction(const struct frf_hid_map *m,int a,int32_t v,int32_t mi
   else if(d<0) d=v<c-dl/2?-1:v>c+dr?1:0;
   else         d=v>c+dr?1:v<c-dl?-1:0;
   cal[s].dir[a]=(int8_t)d;
+  if(d && !(cal[s].told[a]&(d>0?1u:2u))) {
+    extern void kprintf(const char*,...) __attribute__((weak));
+    cal[s].told[a]|=d>0?1u:2u;
+    if(kprintf) kprintf("[PAD] axis %d: first %s at %d (rest %d)\n",a,d>0?"right/down":"left/up",(int)v,(int)c);
+  }
   return d;
 }
 int frf_hid_gamepad_decode(const struct frf_hid_map *m,

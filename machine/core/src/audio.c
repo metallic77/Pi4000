@@ -225,6 +225,9 @@ static void chan_next_word(aga_t *a, int n, audio_channel_t *c)
     if (c->dmaen) {
         /* audio DMA radi se po retku, a ne po slotu, pa se ne prati */
         a->aud_words[n]++;
+#ifdef A500_EXACT
+        a->xaud_next |= (uint8_t)(1u << n);
+#endif
         c->dat = chip_rd16(a, c->pt);
         c->pt += 2;
         /* Paulin brojač dužine odbrojava kroz 0: AUDxLEN 0 znači

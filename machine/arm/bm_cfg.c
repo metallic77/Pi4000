@@ -67,6 +67,7 @@ typedef struct {
 typedef struct {
     int kick;             /* -1 auto, -2 AROS, -3 built-in, >= 0 rom index */
     int ecs, ntsc, chip_kb, z3_mb;
+    int speed;            /* 2W_Amiga, the A500: 68000 at 7 MHz << speed */
 } msys_t;
 
 static cfg_t  cfgs[CFG_MAX];
@@ -289,7 +290,8 @@ static void kv_set(char *t, uint32_t *len, uint32_t cap, const char *key, const 
 /* the built-in A4000.uae (image/config, embedded by gen-default-cfg.py) */
 static const char *def_text_for(const char *file, const char *text)
 {
-    (void)file; (void)text;
+    (void)text;
+    for (int i = 0; i < NDEF; i++) if (ieq(bm_default_cfgs[i].name, file)) return bm_default_cfgs[i].text;
     return bm_default_cfgs[0].text;
 }
 
@@ -332,6 +334,24 @@ static int kick_wanted(const char *stem, int *rev)
     };
     for (unsigned k = 0; k < sizeof map / sizeof map[0]; k++) if (!strcmp(n, map[k].s)) return map[k].v;
     return 0;
+}
+
+/* 2W_Amiga: two machines, a kernel each (Pi 3 / Zero 2 W): the A4000 on the JIT
+   and the cycle-exact A500 (A500_MODE): OCS and 512 KB chip RAM or ECS with up
+   to 1 MB, 512 KB slow RAM, 68000 at 7 to 56 MHz.
+   config.txt says which one starts; F11 -> System -> Amiga model changes it. */
+#define CFG_A4000 "A4000.uae"
+#define CFG_A500  "A500.uae"
+#ifdef A500_MODE
+#define CFG_OWN   CFG_A500
+#else
+#define CFG_OWN   CFG_A4000
+#endif
+static int is_a500(const char *text)
+{
+    char m[16];
+    kv_get(text, "chipset_compatible", m, sizeof m);
+    return ieq(m, "A500");
 }
 
 static int model_default_ver(const char *text)
@@ -446,7 +466,7 @@ static int cfg_cb(const bm_file_t *f, void *v)
 {
     (void)v;
     int n = (int)strlen(f->name);
-    if (f->is_dir || n < 5 || !ieq(f->name, "A4000.uae") || f->size > CFG_CAP - 1024) return 0;
+    if (f->is_dir || n < 5 || (!ieq(f->name, CFG_A4000) && !ieq(f->name, CFG_A500)) || f->size > CFG_CAP - 1024) return 0;
     char *buf = bm_alloc(f->size + 1);
     if (!buf) return 1;
     int got = bm_fat_read(f, buf, f->size);
@@ -469,6 +489,9 @@ static uint8_t *load_file(const char *path, uint32_t *size)
 
 /* ---- values of a model ------------------------------------------------- */
 
+/* 2W_Amiga: the 68000's speed counts at once, no restart */
+static void a500_speed_apply(void);
+
 static void sys_from_text(msys_t *s, const char *t)
 {
     char v[96];
@@ -484,6 +507,15 @@ static void sys_from_text(msys_t *s, const char *t)
     s->chip_kb = kb <= 512 ? 512 : kb <= 1024 ? 1024 : 2048;
     int z3 = kv_int(t, "z3mem_size", 0);
     int fast = kv_int(t, "fastmem_size", 0) + kv_int(t, "a3000mem_size", 0) + kv_int(t, "mbresmem_size", 0);
+    s->speed = 0;
+    if (is_a500(t)) {
+        z3 = 128;                                    /* this kernel's own board, the A500 has none */
+        s->chip_kb = chip >= 2 ? 1024 : 512;
+        kv_get(t, "chipset", v, sizeof v);
+        s->ecs = ieq(v, "ecs") || s->chip_kb > 512;  /* 1 MB needs the ECS Agnus */
+        int m = kv_int(t, "cpu_multiplier", 2);      /* as WinUAE: 2 = 7 MHz */
+        s->speed = m >= 16 ? 3 : m >= 8 ? 2 : m >= 4 ? 1 : 0;
+    }
     if (!z3 && fast) z3 = fast;                      /* Z2/Mainboard RAM -> Z3 */
     s->z3_mb = z3 <= 0 ? 0 : z3 <= 16 ? 16 : z3 <= 32 ? 32 : z3 <= 64 ? 64 : z3 <= 128 ? 128 : z3 <= 256 ? 256 : 512;
 }
@@ -496,6 +528,14 @@ static void sys_to_text(const msys_t *s, cfg_t *c)
     else if (s->kick == -3) scopy(b, ":BUILTIN", sizeof b);
     else scopy(b, roms[s->kick].file, sizeof b);
     kv_set(c->text, &c->len, CFG_CAP, "kickstart_rom_file", b);
+    if (is_a500(c->text)) {
+        kv_set(c->text, &c->len, CFG_CAP, "chipset", s->ecs ? "ecs" : "ocs");
+        kv_set(c->text, &c->len, CFG_CAP, "ntsc", s->ntsc ? "true" : "false");
+        kv_set(c->text, &c->len, CFG_CAP, "chipmem_size", s->chip_kb > 512 ? "2" : "1");
+        itoa_s(b, 2 << s->speed);
+        kv_set(c->text, &c->len, CFG_CAP, "cpu_multiplier", b);
+        return;
+    }
     char cur[16];
     kv_get(c->text, "chipset", cur, sizeof cur);
     if (s->ecs ? ieq(cur, "aga") || !cur[0] : !ieq(cur, "aga"))
@@ -875,7 +915,11 @@ static void card_load(void)
         kv_get(ini_text, "maus", c, sizeof c);
         if (c[0]) { int v = 0; for (int j = 0; c[j] >= '0' && c[j] <= '9'; j++) v = v * 10 + (c[j] - '0');
                     if (v >= 25 && v <= 300) bm_mouse_pct = v; }
+#ifdef A500_MODE
+        c[0] = 0;                     /* its own, in A500.uae: real speed unless asked */
+#else
         kv_get(ini_text, "turbo", c, sizeof c);
+#endif
         if (c[0]) floppy_turbo = !(ieq(c, "off") || ieq(c, "0") || ieq(c, "false"));
         kv_get(ini_text, "bluetooth", c, sizeof c);   /* Pi4000: off = radio and UART0 left alone */
         if (c[0]) { extern volatile int bm_bt_enable; bm_bt_enable = !(ieq(c, "off") || ieq(c, "0") || ieq(c, "false")); }
@@ -917,10 +961,15 @@ static void card_load(void)
             if (ieq(c, cpu_speeds[i].key)) { cpu_speed_i = i; cpu_speed_apply(); }
         if (cpu_speed_i) kprintf("[BM-CFG] CPU speed %s (%u instructions a second)\n", cpu_speeds[cpu_speed_i].name, cpu_speeds[cpu_speed_i].ips);
         kv_get(ini_text, "takt", c, sizeof c);
+#ifdef A500_MODE
+        {   char m[64];                  /* 2W_Amiga: a clock of its own; as the A4000's until it is saved */
+            kv_get(ini_text, "takt_a500", m, sizeof m);
+            if (m[0]) memcpy(c, m, sizeof c); }
+#endif
         if (c[0]) {
             int v = 0;
             for (int i = 0; c[i] >= '0' && c[i] <= '9'; i++) v = v * 10 + (c[i] - '0');
-            if (v >= 60 && v <= 100) { pi_clock_pct = v - v % 10; if (pi_clock_pct != 100) pi_clock_req = 1; }
+            if (v >= 60 && v <= 100) { pi_clock_pct = v - v % 5;   /* 2W_Amiga: 5 % steps */ pi_clock_req = pi_clock_pct != 100; }
         }
     }
     {   /* v0.87: the welcome window - v1.06: only on the very first start,
@@ -954,10 +1003,13 @@ void bm_cfg_boot(void)
 {
     /* the built-in models are always there */
     for (int i = 0; i < NDEF; i++)
+#ifndef AGA_PI3
+        if (!is_a500(bm_default_cfgs[i].text))       /* no A500 kernel for the Pi 4 */
+#endif
         add_cfg(bm_default_cfgs[i].name, bm_default_cfgs[i].text, (uint32_t)strlen(bm_default_cfgs[i].text));
 
-    /* one machine: an A4000 (68040, AGA) - amiga/config/A4000.uae */
-    char want[64] = "A4000.uae";
+    /* this kernel's machine */
+    char want[64] = CFG_OWN;
     frf_boot_progress(10);
     int rc_sd = bm_sd_init(), rc_fat = rc_sd ? 0 : bm_fat_mount(2);
     if (!rc_sd && rc_fat == -2) {                /* first start: no data partition yet */
@@ -999,7 +1051,15 @@ void bm_cfg_boot(void)
 
     bm_boot_chip_bytes = (uint32_t)msys.chip_kb << 10;
     bm_boot_ntsc = msys.ntsc;
+#ifdef A500_MODE
+    { extern int aga_x_ecs; aga_x_ecs = msys.ecs; }  /* which chips (custom.c) */
+    if (msys.chip_kb > 1024 || !msys.ecs)            /* whatever the file says */
+        bm_boot_chip_bytes = msys.ecs ? 1024u << 10 : 512u << 10;
+    bm_boot_ecs = 1;                                 /* never the AGA ones */
+    a500_speed_apply();
+#else
     bm_boot_ecs = msys.ecs;
+#endif
     /* Pi4000: the most there is, always - a 128 MB Zorro III board, and
        Emu68 adds the Pi's spare memory on top. Not a menu setting. */
     msys.z3_mb = msys_boot.z3_mb = 128;
@@ -1020,7 +1080,7 @@ void bm_cfg_boot(void)
     frf_boot_progress(20);
 
     kprintf("[BM-CFG] %s: Kickstart %s, %s, %s, chip %d KB, Z3 %d MB\n",
-            cfgs[cur_cfg].file, boot_rom_desc, msys.ecs ? "ECS" : "AGA",
+            cfgs[cur_cfg].file, boot_rom_desc, msys.ecs ? "ECS" : is_a500(cfgs[cur_cfg].text) ? "OCS" : "AGA",
             msys.ntsc ? "NTSC" : "PAL", msys.chip_kb, msys.z3_mb);
 }
 
@@ -1041,6 +1101,8 @@ static int is_adf(const char *n)
     return l > 4 && ieq(n + l - 4, ".adf");
 }
 
+/* 2W_Amiga: a DD floppy image: 80 cylinders, or a dump with up to one less or four more */
+static int adf_dd_size(uint32_t n) { return n % 512u == 0 && n >= 79u * 11264u && n <= 84u * 11264u; }
 static int flp_cb(const bm_file_t *f, void *v)
 {
     int vol = v != NULL;                        /* listing amiga/hdd: folders are drives */
@@ -1057,7 +1119,7 @@ static int flp_cb(const bm_file_t *f, void *v)
     if (!f->is_dir && flp_hdf) {
         int l = (int)strlen(f->name);
         if (l < 5 || !ieq(f->name + l - 4, ".hdf") || f->size < 64u * 512u) return 0;
-    } else if (!f->is_dir && (!is_adf(f->name) || (f->size != 901120u && f->size != 1802240u))) return 0;
+    } else if (!f->is_dir && (!is_adf(f->name) || (!adf_dd_size(f->size) && f->size != 1802240u))) return 0;
     scopy(flp[nflp].name, f->name, sizeof flp[0].name);
     flp[nflp].dir = f->is_dir;
     nflp++;
@@ -1446,11 +1508,19 @@ static int load_adf(const char *path, int drive, int shared)
     bm_file_t f;
     if (!flp_buf) return -1;
     int rc = bm_fat_find(path, &f);
-    if (rc == 0 && (f.is_dir || (f.size != 901120u && f.size != 1802240u))) rc = -2;
-    if (rc == 0 && bm_fat_read(&f, flp_buf, f.size) != (int)f.size) rc = -3;
-    if (rc) return rc;
-    rc = shared ? aga_disk_insert_image(drive, flp_buf, f.size)
-                : (aga_boot_insert_adf(drive, flp_buf, f.size, 0) == 0 ? 1 : 0);   /* writable */
+    /* 2W_Amiga: a DD image of 79 to 84 cylinders goes in as 80 (dumps with a
+       few more or less are common); anything else is not a plain ADF: -5 */
+    uint32_t size = f.size, got = f.size;
+    if (rc == 0 && !f.is_dir && adf_dd_size(f.size)) {
+        size = 901120u;
+        if (got > size) got = size;
+    }
+    if (rc == 0 && (f.is_dir || (size != 901120u && size != 1802240u))) rc = -5;
+    if (rc == 0 && got < size) memset(flp_buf + got, 0, size - got);
+    if (rc == 0 && bm_fat_read(&f, flp_buf, got) != (int)got) rc = -3;
+    if (rc) { kprintf("[BM-CFG] DF%d: %s not inserted, %d\n", drive, path, rc); return rc; }
+    rc = shared ? aga_disk_insert_image(drive, flp_buf, size)
+                : (aga_boot_insert_adf(drive, flp_buf, size, 0) == 0 ? 1 : 0);   /* writable */
     if (rc == 1) scopy(drv_path[drive], path, sizeof drv_path[0]);
     return rc == 1 ? 1 : rc == -2 ? -2 : -4;
 }
@@ -1473,7 +1543,9 @@ int bm_adf_flush(int drive, int need_idle)
     if (aga_disk_writeback_take(drive, need_idle, wb_buf, 1802240u, &size, bits)) {
         bm_file_t f;
         uint32_t tb = size == 1802240u ? 22u * 512u : 11u * 512u, ntr = size / tb, n = 0;
-        if (bm_fat_find(drv_path[drive], &f) || f.is_dir || f.size != size) r = -2;
+        if (bm_fat_find(drv_path[drive], &f) || f.is_dir ||
+            (f.size != size && !(size == 901120u && adf_dd_size(f.size)))) r = -2;
+        if (!r && f.size < size) ntr = f.size / tb;      /* a short image: what it has room for */
         for (uint32_t t = 0; !r && t < ntr; t++) {
             if (!(bits[t >> 3] & (1u << (t & 7)))) continue;
             uint32_t k = 1;                     /* written tracks in a row: one write */
@@ -1753,6 +1825,9 @@ void bm_cfg_boot_late(void)
         int n = kv_int(cfgs[cur_cfg].text, "nr_floppies", 4);
         nfloppy = nfloppy_boot = n < 1 ? 1 : n > 4 ? 4 : n;
         aga_disk_ndrives = nfloppy;
+#ifdef A500_MODE
+        floppy_turbo = kv_int(cfgs[cur_cfg].text, "bm_turbo", 0) > 0;
+#endif
     }
     bm_osd_turbo_set(floppy_turbo);                       /* Pi4000: floppy turbo from bm-amiga.ini */
     bm_osd_stereo_set(stereo_i);
@@ -1788,6 +1863,7 @@ const char *bm_osd_model_name(int i)
     return n[i];
 }
 int  bm_osd_model(void) { return sel_cfg; }
+int  bm_osd_a500(void) { return sel_cfg >= 0 && is_a500(cfgs[sel_cfg].text); }
 int  bm_osd_model_changed(void) { return sel_cfg != cur_cfg; }
 int  bm_osd_hdmi_native(void) { return hdmi_native > 0 ? hdmi_native : 0; }   /* 0 1080p, 1 monitor, 2 720p, 4 auto */
 int  bm_osd_hdmi_auto_res(void) { return hdmi_auto_res; }
@@ -1804,6 +1880,14 @@ void bm_osd_model_set(int i)
     if (i < 0 || i >= ncfg) return;
     sel_cfg = i;
     sys_from_text(&msys, cfgs[i].text);
+    a500_speed_apply();
+}
+static void a500_speed_apply(void)
+{
+#ifdef A500_MODE
+    extern void a500_speed_set(int s);
+    if (sel_cfg == cur_cfg) a500_speed_set(msys.speed);
+#endif
 }
 
 void bm_osd_kick_text(char *buf, int n)
@@ -1836,7 +1920,11 @@ void bm_osd_kick_step(int dir)
 }
 
 int  bm_osd_ecs(void) { return msys.ecs; }
-void bm_osd_ecs_set(int on) { msys.ecs = !!on; }
+void bm_osd_ecs_set(int on)
+{
+    msys.ecs = !!on;
+    if (!on && bm_osd_a500()) msys.chip_kb = 512;    /* the OCS Agnus has no more */
+}
 int  bm_osd_ntsc(void) { return msys.ntsc; }
 int  bm_osd_ntsc_pending(void) { return msys.ntsc != msys_boot.ntsc; }   /* v1.14: HDMI could not follow live - restart */
 /* v1.09: PAL/NTSC straight away - HDMI 50/60 Hz and the Amiga (reset into
@@ -1865,6 +1953,11 @@ int  bm_osd_chip_kb(void) { return msys.chip_kb; }
 void bm_osd_chip_step(int dir)
 {
     static const int v[3] = { 512, 1024, 2048 };
+    if (bm_osd_a500()) {
+        msys.chip_kb = dir > 0 ? 1024 : 512;
+        if (dir > 0) msys.ecs = 1;
+        return;
+    }
     int i = msys.chip_kb == 512 ? 0 : msys.chip_kb == 1024 ? 1 : 2;
     i += dir;
     msys.chip_kb = v[i < 0 ? 0 : i > 2 ? 2 : i];
@@ -1926,10 +2019,18 @@ int  bm_osd_mouse_pct(void) { return bm_mouse_pct; }
 /* v1.37: CPU speed - full, then from the fastest CPU down to the A500 */
 const char *bm_osd_cpuspeed_name(int en)
 {
+    static const char *const a500[4] = { "7 MHz", "14 MHz", "28 MHz", "56 MHz" };
+    if (bm_osd_a500()) return a500[msys.speed & 3];
     return cpu_speeds[cpu_speed_i].name ? cpu_speeds[cpu_speed_i].name : en ? "Full (JIT)" : "Voll (JIT)";
 }
 void bm_osd_cpuspeed_step(int dir)
 {
+    if (bm_osd_a500()) {
+        int k = msys.speed + (dir > 0 ? 1 : dir < 0 ? -1 : 0);
+        msys.speed = k < 0 ? 0 : k > 3 ? 3 : k;
+        a500_speed_apply();
+        return;
+    }
     int i = cpu_speed_i + (dir > 0 ? 1 : dir < 0 ? -1 : 0);
     if (i < 0) i = 0;
     if (i >= NCPUSPEED) i = NCPUSPEED - 1;
@@ -1968,7 +2069,7 @@ void bm_osd_turbo_set(int on)
     floppy_turbo = !!on;
     aga_disk_turbo = floppy_turbo ? 64 : 1;
 }
-/* Pi4000: the Pi's ARM clock, 100 90 80 70 60 % of the most the firmware
+/* Pi4000: the Pi's ARM clock, 100 95 90 ... 60 % (2W_Amiga: 5 % steps) of the most the firmware
    allows (never below its minimum). Set at once by core 2, kept by Save. */
 static volatile uint32_t pi_clock_mhz;
 int  bm_osd_clock_pct(void) { return pi_clock_pct; }
@@ -2071,6 +2172,7 @@ void bm_osd_defaults(void)
 {
     if (sel_cfg < 0) return;
     sys_from_text(&msys, def_text_for(cfgs[sel_cfg].file, cfgs[sel_cfg].text));
+    a500_speed_apply();
 }
 
 /* F11 -> AUSSCHALTEN: wait until the Amiga leaves its drives alone (its
@@ -2132,23 +2234,76 @@ void bm_osd_restart(void)
     bm_pi_reboot();
 }
 
+/* 2W_Amiga: another machine is another kernel: the kernel= line of config.txt's
+   Pi 3 and Zero 2 W sections. 0 done (or already so), -8 no such kernel on the
+   card or no such line. */
+#define KERNEL_A4000 "kernel-pi3.img"
+#define KERNEL_A500  "kernel-pi3-a500.img"
+static int switch_kernel(const char *cfg_file)
+{
+    const char *k = ieq(cfg_file, CFG_A500) ? KERNEL_A500 : KERNEL_A4000;
+    int rc = -8;
+    bm_file_t f;
+    if (bm_fat_mount(1) == 0 && bm_fat_find(k, &f) == 0 && bm_fat_find("config.txt", &f) == 0 && f.size < 12000u) {
+        uint32_t n = 0, kl = (uint32_t)strlen(k);
+        char *t = bm_alloc(f.size + 1u), *o = bm_alloc(f.size + 512u);
+        if (t && o && bm_fat_read(&f, t, f.size) == (int)f.size) {
+            int mine = 0, lines = 0, same = 0;
+            t[f.size] = 0;
+            for (const char *p = t; *p; ) {
+                const char *e = p;
+                while (*e && *e != '\n') e++;
+                if (*p == '[') mine = ieqn(p, "[pi3]", 5) || ieqn(p, "[pi02]", 6);
+                if (mine && ieqn(p, "kernel=", 7) && n + kl + 16u < (uint32_t)(e - t) + 512u) {
+                    const char *v = e;
+                    while (v > p && (v[-1] == '\r' || v[-1] == ' ')) v--;   /* what follows the name stays */
+                    memcpy(o + n, "kernel=", 7); n += 7;
+                    memcpy(o + n, k, kl); n += kl;
+                    lines++;
+                    if ((uint32_t)(v - p) == 7u + kl && ieqn(p + 7, k, (int)kl)) same++;
+                    p = v;
+                }
+                while (p < e) o[n++] = *p++;
+                if (*p) o[n++] = *p++;
+            }
+            if (lines && same == lines) rc = 0;
+            else if (lines) {
+                rc = bm_fat_rewrite(&f, o, n) ? -5 : 0;
+                kprintf("[BM-CFG] config.txt: kernel=%s (%d lines) %s\n", k, lines, rc ? "NOT WRITTEN" : "ok");
+            }
+        }
+        if (t) bm_free(t);
+        if (o) bm_free(o);
+    }
+    bm_fat_mount(2);
+    return rc;
+}
+
 int bm_osd_save_restart(const int disp[BMD_N])
 {
     if (!sd_ok || sel_cfg < 0) return -1;
     cfg_t *c = &cfgs[sel_cfg];
+    if (sel_cfg != cur_cfg && is_a500(c->text) && kick_effective(msys.kick, c->text) < 0) return -9;
     sys_to_text(&msys, c);
+    /* 2W_Amiga: another machine keeps the display and joystick it was saved
+       with; one that is not on the card yet starts with this one's */
+    char p[96];
+    bm_file_t f;
+    bm_fat_invalidate();
+    path2(p, sizeof p, "amiga/config/", c->file);
+    int fresh = bm_fat_find(p, &f) != 0, own = sel_cfg == cur_cfg || fresh;
     if (sel_cfg == cur_cfg)                      /* the disks in the drives now */
         for (int d = 0; d < 4; d++) {
             char k[8] = "floppy0";
             k[6] = (char)('0' + d);
             kv_set(c->text, &c->len, CFG_CAP, k, bm_flp_drive_name(d)[0] ? drv_path[d] : "");
         }
-    {
+    if (sel_cfg == cur_cfg) {
         char b[4] = "4";
         b[0] = (char)('0' + nfloppy);
         kv_set(c->text, &c->len, CFG_CAP, "nr_floppies", b);
     }
-    if (disp)
+    if (disp && own)
         for (int i = 0; i < BMD_N; i++) {
             char b[16];
             itoa_s(b, disp[i]);
@@ -2161,7 +2316,11 @@ int bm_osd_save_restart(const int disp[BMD_N])
     }
     kv_set(ini_text, &ini_len, 4096, "lang", lang_en ? "en" : "de");
     kv_set(ini_text, &ini_len, 4096, "pause", pause_on ? "on" : "off");
+#ifdef A500_MODE
+    if (sel_cfg == cur_cfg) kv_set(c->text, &c->len, CFG_CAP, "bm_turbo", floppy_turbo ? "1" : "0");
+#else
     kv_set(ini_text, &ini_len, 4096, "turbo", floppy_turbo ? "on" : "off");
+#endif
     kv_set(ini_text, &ini_len, 4096, "cpu", cpu_speeds[cpu_speed_i].key);
     kv_set(ini_text, &ini_len, 4096, "chipspeed", bm_chip_fast ? "fast" : "real");
     {   char b[16]; b[0] = (char)('0' + stereo_i); b[1] = 0; kv_set(ini_text, &ini_len, 4096, "stereo", b);
@@ -2179,19 +2338,20 @@ int bm_osd_save_restart(const int disp[BMD_N])
         { extern volatile int bm_usb_auto; kv_set(ini_text, &ini_len, 4096, "usbauto", bm_usb_auto ? "on" : "off"); }
     }
     {   char t[4] = { (char)('0' + pi_clock_pct / 100), (char)('0' + pi_clock_pct / 10 % 10), (char)('0' + pi_clock_pct % 10), 0 };
+#ifdef A500_MODE
+        kv_set(ini_text, &ini_len, 4096, "takt_a500", pi_clock_pct == 100 ? "100" : t + 1); }
+#else
         kv_set(ini_text, &ini_len, 4096, "takt", pi_clock_pct == 100 ? "100" : t + 1); }
+#endif
     kv_set(ini_text, &ini_len, 4096, "audio", audio_usb ? "usb" : audio_jack ? "jack" : "hdmi");
-    {
+    if (own) {
         static const char *const jp[4] = { "none", "kbd2", "kbd1", "kbd3" };
         kv_set(c->text, &c->len, CFG_CAP, "joyport1", jp[bm_kbjoy_layout & 3]);
     }
 
     /* the card belongs to the kernel alone (no Amiga SD driver) */
     bm_fat_invalidate();
-    char p[96];
-    bm_file_t f;
-    path2(p, sizeof p, "amiga/config/", c->file);
-    if (bm_fat_find(p, &f)) return -4;          /* built-in only, no file */
+    if (bm_fat_find(p, &f) && bm_fat_create("amiga/config", c->file, 0, &f)) return -4;   /* built-in only, no file */
     if (bm_fat_rewrite(&f, c->text, c->len)) return -5;
     if (bm_fat_find("amiga/dat/bm-amiga.ini", &f)) return -6;
     if (bm_fat_rewrite(&f, ini_text, ini_len)) return -7;
@@ -2199,6 +2359,10 @@ int bm_osd_save_restart(const int disp[BMD_N])
     if (!bm_osd_needs_restart()) {
         kprintf("[BM-CFG] saved %s\n", c->file);
         return 0;
+    }
+    if (sel_cfg != cur_cfg) {
+        int rc = switch_kernel(c->file);
+        if (rc) return rc;
     }
     kprintf("[BM-CFG] saved %s, restarting\n", c->file);
     bm_pi_reboot();

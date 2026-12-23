@@ -44,6 +44,7 @@ FW=${FW:-$REPO_ROOT/work/firmware}
 KERNEL=${KERNEL:-$REPO_ROOT/work/build/Emu68-pi3.img}
 KERNEL4=${KERNEL4:-$REPO_ROOT/work/build/Emu68-pi4.img}
 KERNEL500=${KERNEL500:-$REPO_ROOT/work/build/Emu68-pi500.img}   # v1.44: Raspberry Pi 500 (docs/PI500.md)
+KERNEL_A500=${KERNEL_A500:-$REPO_ROOT/work/build/Emu68-pi3-a500.img}   # 2W_Amiga: optional
 INITRAMFS=${INITRAMFS:-$REPO_ROOT/work/build/initramfs}
 
 # Farben
@@ -231,6 +232,7 @@ if [[ -f "$KERNEL500" && -f "$FW/bcm2712-rpi-500.dtb" ]]; then
 else
     warn "Pi 500: $KERNEL500 or bcm2712-rpi-500.dtb missing - the image will not start on a Pi 500"
 fi
+if [[ -f "$KERNEL_A500" ]]; then mcopy -i "$P1" "$KERNEL_A500" ::kernel-pi3-a500.img; fi   # 2W_Amiga: the F11 menu's A500
 info "Kopiere initramfs..."
 mcopy -i "$P1" "$INITRAMFS" ::initramfs
 

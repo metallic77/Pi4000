@@ -345,6 +345,9 @@ uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
            it: a PAL Alice switched to NTSC still reads $23, an NTSC one $33
            (WinUAE sets the bit from its NTSC setting, not from BEAMCON0) */
         uint16_t v = (a->ntsc_strap ? VPOSR_ID_AGA_NTSC : VPOSR_ID_AGA_PAL);
+#ifdef A500_EXACT
+        v = (a->ntsc_strap ? 0x1000 : 0) | (aga_x_ecs ? 0x2000 : 0);   /* OCS Agnus, or the 1 MB / ECS one */
+#endif
         v |= (a->lof ? 0x8000 : 0);
         v |= a->lol ? VPOSR_LOL : 0;
         v |= (a->vpos >> 8) & 7;
@@ -357,6 +360,9 @@ uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
     case CLXDAT: {
         /* read and clear; bit 15 is unused and reads as 1 (WinUAE). A program
            that reads it wants collisions: work them out for the next frames */
+#ifdef A500_EXACT
+        aga_x_render_drain(a);           /* collisions come out of the drawing */
+#endif
         uint16_t v = a->clxdat | 0x8000;
         a->clxdat = 0;
         a->clx_frames = CLX_FRAMES;
@@ -372,6 +378,9 @@ uint16_t aga_custom_rget(aga_t *a, uint32_t reg)
     case INTENAR:  return a->intena & 0x7FFF;
     case INTREQR:  return a->intreq & 0x7FFF;
     case DENISEID:
+#ifdef A500_EXACT
+        return aga_x_ecs ? 0xFFFC : 0xFFFF;    /* OCS Denise has no ID */
+#endif
 #ifdef FRF_VIRTUAL_AGA
         return a->pf.ecs_mode ? 0xffffu : DENISEID_LISA;
 #else
@@ -474,9 +483,30 @@ static void INTREQ_write(aga_t *a, uint16_t v)
     aga_update_ipl(a);
 }
 
+#ifdef A500_EXACT
+/* 2W_Amiga: the exact A500 has the OCS chips or the ECS ones (8372A Agnus,
+   8373 Denise). Set before aga_reset. */
+int aga_x_ecs;
+/* what of a write the chips there have; 0: no such register */
+static int x_chips(uint32_t reg, uint16_t *v)
+{
+    switch (reg) {
+    case BPLCON0: *v &= aga_x_ecs ? 0xFFEF : 0xFF0E; return 1;    /* BPU3 is AGA's; SHRES, ECSENA ... ECS */
+    case BPLCON1: *v &= 0x00FF; return 1;
+    case BPLCON2: *v &= aga_x_ecs ? 0x027F : 0x007F; return 1;    /* KILLEHB */
+    case BPLCON4: case CLXCON2: case FMODE: return 0;
+    case BLTCON0L: case BLTSIZV: case BLTSIZH: case BPLCON3: case DIWHIGH: return aga_x_ecs;
+    }
+    return aga_x_ecs || reg < HTOTAL || reg > BEAMCON0;
+}
+#endif
+
 void aga_custom_wput(aga_t *a, uint32_t reg, uint16_t v)
 {
     reg &= 0x1FE;
+#ifdef A500_EXACT
+    if (!(reg >= COLOR00 && reg < COLOR00 + 64) && !x_chips(reg, &v)) return;
+#endif
     a->regs[reg >> 1] = v;
 
     if (reg >= COLOR00 && reg < COLOR00 + 64) {
@@ -498,6 +528,13 @@ void aga_custom_wput(aga_t *a, uint32_t reg, uint16_t v)
     if ((reg >= BPL1PTH && reg < BPL1PTH + 8 * 4) || (reg >= BPLCON0 && reg <= CLXCON2 && reg != CLXCON2)
         || (reg >= BPL1DAT && reg < BPL1DAT + 16) || reg == DIWSTRT || reg == DIWSTOP
         || reg == DDFSTRT || reg == DDFSTOP || reg == DIWHIGH || reg == FMODE) {
+#ifdef A500_EXACT
+        pf_sync(a, a->hpos + 1);         /* the fetch runs behind: up to this clock first */
+        pf_write(a, reg, v, a->hpos);
+        if (reg == BPLCON0 || reg == DIWSTRT || reg == DIWSTOP || reg == DIWHIGH || reg == DDFSTRT || reg == DDFSTOP)
+            pf_x_map(a, 0);
+        return;
+#endif
         pf_write(a, reg, v, a->hpos);
         return;
     }
@@ -538,7 +575,11 @@ void aga_custom_wput(aga_t *a, uint32_t reg, uint16_t v)
     case COPJMP1: cop_strobe(a, 1); break;
     case COPJMP2: cop_strobe(a, 2); break;
     case COPINS: break;
+#ifdef A500_EXACT
+    case DMACON: pf_sync(a, a->hpos + 1); DMACON_write(a, v); pf_x_map(a, 0); break;
+#else
     case DMACON: DMACON_write(a, v); break;
+#endif
     case CLXCON:
         a->clxcon = v;
         a->clxcon2 &= ~(0x40 | 0x80);  /* writing CLXCON clears CLXCON2 sprite bits */
@@ -777,6 +818,10 @@ static inline void cck_step(aga_t *a)
     if (h >= 0x0D && h <= 0x13 && (h & 1)) aud_dma_slot(a, h);
 }
 
+#ifdef A500_EXACT
+void blit_x_done(aga_t *a);
+static void aga_run_cycles_tail(aga_t *a);
+#endif
 void aga_run_cycles(aga_t *a, int cck)
 {
     while (cck-- > 0) {
@@ -810,6 +855,193 @@ void aga_run_cycles(aga_t *a, int cck)
        callgrind of a Workbench screen) and a store-release each time. */
     beam_publish(a);
 }
+
+#ifdef A500_EXACT
+/* the end of a line, as in aga_run_cycles */
+static void aga_run_cycles_tail(aga_t *a)
+{
+    a->frame_cck += (uint32_t)a->maxhpos;
+    end_of_line(a);
+    a->hpos = 0;
+    a->vpos++;
+    a->line_no++;
+    int lines = a->maxvpos + (a->lof ? 1 : 0);
+    if (a->vpos >= lines) {
+        a->last_frame_cck = a->frame_cck;
+        a->frame_cck = 0;
+        a->vpos = 0;
+        if (a->pf.bplcon0 & BPLCON0_LACE) a->lof ^= 1;
+        else a->lof = 1;
+        end_of_frame(a);
+    }
+    if (line_toggles(a))
+        a->lol ^= 1;
+    set_line_length(a);
+    start_of_line(a);
+}
+#endif
+
+#ifdef A500_EXACT
+/* ---- 2W_Amiga: cycle-exact 68000 mode ------------------------------------
+ * The chipset by the colour clock, but only in the clocks where something can
+ * happen: xev is the next one (a copper or sprite slot, any clock while the
+ * blitter runs, the line's last). In between only hpos moves, and who has the
+ * bus is a bit of the line's map (xbusy). Slot numbers are WinUAE's (the HRM's
+ * + 4 for refresh, audio, disk and sprites), as in the rest of the core. */
+
+/* the next clock from h on in which the copper can act; past the line: none.
+   The conditions are cck_step's. */
+static int x_cop_next(const aga_t *a, int h)
+{
+    const copper_t *c = &a->cop;
+    h = (h + 1) & ~1;
+    if (a->vertb_hold) return h;
+    if ((a->dmacon & (DMAF_DMAEN | DMAF_COPEN)) != (DMAF_DMAEN | DMAF_COPEN) || c->state == COP_stop
+        || (c->state == COP_wait && (a->vpos & c->vmask) < c->vcmp) || (c->state == COP_bltwait && a->blt.busy))
+        return 1000;
+    if (c->delay) return h;
+    if (c->state == COP_wait && c->wake_ok && c->wake_seq == a->line_no && h >= c->wake_from && h < c->wake_h)
+        h = c->wake_h;
+    if (c->state == COP_read1 || c->state == COP_read2 || c->state == COP_wait)
+        while (h < a->maxhpos && x_busy(a, h)) h += 2;      /* the bitplanes' */
+    return h;
+}
+static void x_cop(aga_t *a, int h)
+{
+    copper_t *c = &a->cop;
+    if (!a->vertb_hold) { cop_x_step(a, h); return; }
+    int idle = (a->dmacon & (DMAF_DMAEN | DMAF_COPEN)) != (DMAF_DMAEN | DMAF_COPEN)
+            || c->state == COP_stop
+            || (c->state == COP_wait && (a->vpos & c->vmask) < c->vcmp)
+            || (c->state == COP_bltwait && a->blt.busy);
+    if (!idle && !(c->state == COP_wait && c->wake_ok && c->wake_seq == a->line_no &&
+                   h >= c->wake_from && h < c->wake_h && !c->delay)) cop_x_step(a, h);
+    if (idle || a->vpos >= VERTB_HOLD_MAX_LINES) {
+        a->vertb_hold = 0;
+        aga_intreq_set(a, INTF_VERTB);
+    }
+}
+/* the sprites whose slots do anything on this line (spr_dma_slot) */
+static uint32_t x_spr_mask(const aga_t *a)
+{
+    uint32_t m = 0;
+    if (a->vpos < a->sprite_vblank) return 0;
+    for (int n = 0; n < AGA_MAX_SPRITES; n++) {
+        const sprite_t *s = &a->spr[n];
+        if (s->dmacycle || s->dmastate || a->vpos == s->vstart || a->vpos == s->vstop || a->vpos == a->sprite_vblank)
+            m |= 3u << (2 * n);
+    }
+    return m;
+}
+static inline void x_sched(aga_t *a)     /* hpos: the next clock to run */
+{
+    int e = a->maxhpos - 1;
+    if (a->xcop < e) e = a->xcop;
+    if (a->xspr) { int h = 0x19 + 2 * __builtin_ctz(a->xspr); if (h < e) e = h; }
+    if (a->blt.busy && aga_dma_enabled(a, DMAF_BLTEN)) e = a->hpos;
+    a->xev = e;
+}
+/* something was written: work everything out again */
+static void x_resched(aga_t *a)
+{
+    a->xspr = x_spr_mask(a);
+    if (a->hpos > 0x19) a->xspr &= a->hpos > 0x37 ? 0 : ~0u << ((a->hpos - 0x19 + 1) >> 1);
+    a->xcop = x_cop_next(a, a->hpos);
+    x_sched(a);
+}
+static void x_line(aga_t *a, int last_busy)
+{
+    a->xaud = a->xaud_next; a->xaud_next = 0;
+    uint64_t f = 1ull << 4 | 1ull << 6 | 1ull << 8 | 1ull << 10;       /* refresh: clocks 3, 5, 7, 9 */
+    for (int n = 0; n < 4; n++) if ((a->xaud >> n) & 1) f |= 1ull << (0x12 + 2 * n);
+    a->xfix[0] = f; a->xfix[1] = a->xfix[2] = a->xfix[3] = 0;
+    a->xbusy[0] = f | (uint64_t)last_busy; a->xbusy[1] = a->xbusy[2] = a->xbusy[3] = 0;
+    pf_x_map(a, 1);
+    a->xspr = x_spr_mask(a);
+    a->xcop = x_cop_next(a, 0);
+    x_sched(a);
+}
+static void x_clock(aga_t *a)            /* the clock at hpos, where something happens */
+{
+    int h = a->hpos, was_busy = a->blt.busy;
+    if (h == a->xcop) x_cop(a, h);
+    if (a->xspr && h == 0x19 + 2 * __builtin_ctz(a->xspr)) { a->xspr &= a->xspr - 1; spr_dma_slot(a, h); }
+    if (a->blt.busy && !x_busy(a, h) && aga_dma_enabled(a, DMAF_BLTEN)) {
+        /* a cycle of a word that needs the bus takes it, unless the 68000 has
+           waited three clocks and BLTPRI is off; the others just need it free */
+        unsigned ch = (a->blt.con0 >> 8) & 0xF;
+        int used = (a->blt.con1 & BLTCON1_LINE) ? 2 : __builtin_popcount(ch);
+        int needs = a->xblt_phase < used;
+        if (!(needs && a->xcpu_wait >= 3 && !(a->dmacon & DMAF_BLTPRI))) {
+            if (needs) a->xbusy[(h + 1) >> 6] |= 1ull << ((h + 1) & 63);
+            if (++a->xblt_phase >= a->xblt_cyc) {
+                a->xblt_phase = 0;
+                if (--a->xblt_words == 0) blit_x_done(a);
+            }
+        }
+    }
+    if (h + 1 >= a->maxhpos) {
+        int last = x_busy(a, h);
+        a->cop.last_hpos = a->maxhpos;   /* it has had every clock it could use */
+        aga_run_cycles_tail(a);
+        x_line(a, last);
+        return;
+    }
+    a->hpos = h + 1;
+    if (h == a->xcop || was_busy != a->blt.busy) a->xcop = x_cop_next(a, h + 1);
+    x_sched(a);
+}
+/* n colour clocks on. The 68000 may only see the state in between, so the
+   caller asks for as many as it will not look at. */
+void aga_x_run(aga_t *a, int n)
+{
+    while (n > 0) {
+        int d = a->xev - a->hpos;
+        if (d >= n) { a->hpos += n; return; }
+        a->hpos += d; n -= d + 1;
+        x_clock(a);
+    }
+}
+/* the host looks at these every clock: addresses, not calls */
+typedef struct { int *hpos, *vpos, *ipl, *maxhpos, *ev, *fetch_done; uint64_t *busy; uint8_t *wait; } aga_x_view_t;
+void aga_x_view(aga_t *a, aga_x_view_t *v)      /* after aga_reset */
+{
+    v->hpos = &a->hpos; v->vpos = &a->vpos; v->ipl = &a->ipl; v->maxhpos = &a->maxhpos;
+    v->ev = &a->xev; v->fetch_done = &a->pf.fetch_done; v->busy = a->xbusy; v->wait = &a->xcpu_wait;
+    x_line(a, 0);
+}
+/* the 68000 is about to write chip RAM: the line's fetch first, up to the beam */
+void aga_x_settle(aga_t *a) { pf_sync(a, a->hpos); }
+/* the 68000's register access belongs to the clock just run */
+void aga_x_write(aga_t *a, uint32_t reg, uint16_t v)
+{
+    int h = a->hpos;
+    if (h > 0) a->hpos = h - 1;
+    aga_custom_wput(a, reg, v);
+    a->hpos = h;
+    reg &= 0x1FE;
+    if (reg < COLOR00 || reg >= COLOR00 + 64) x_resched(a);
+}
+uint16_t aga_x_read(aga_t *a, uint32_t reg)
+{
+    if ((reg & 0x1FE) == VHPOSR) {
+        /* the counter the 68000 reads runs 3 clocks ahead of the slot it reads
+           it in (slot numbers here are WinUAE's). Fitted with Loonies/TTE
+           "Twelve Jokers in a Deck", which sets its CPU colour writes by it:
+           0-2 give a wrong block a row, 3 and 4 none. */
+        int x = a->hpos - 1 + 3, y = a->vpos;
+        if (x < 0) x += a->maxhpos;
+        else if (x >= a->maxhpos) { x -= a->maxhpos; y++; }
+        return (uint16_t)((y & 0xFF) << 8 | x);
+    }
+    int h = a->hpos;
+    if (h > 0) a->hpos = h - 1;
+    uint16_t v = aga_custom_rget(a, reg);
+    a->hpos = h;
+    if ((reg & 0x1FE) == COPJMP1 || (reg & 0x1FE) == COPJMP2) x_resched(a);
+    return v;
+}
+#endif
 
 void aga_run_line(aga_t *a)
 {

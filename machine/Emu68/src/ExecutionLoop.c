@@ -833,6 +833,14 @@ uint32_t emu68_get_pc(void)
     return __m68k_state->PC;
 }
 
+#ifdef A500_MODE
+/* 2W_Amiga: the cycle-exact 68000's, once a picture - for the log */
+void emu68_set_pc_sr(uint32_t pc, uint16_t sr)
+{
+    if (__m68k_state) { __m68k_state->PC = pc; __m68k_state->SR = sr; }
+}
+#endif
+
 int emu68_get_real_ipl(void)
 {
     return __m68k_state->INTF.IPL;

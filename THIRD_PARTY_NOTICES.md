@@ -127,6 +127,13 @@ headers say (`SPDX-License-Identifier`). The device tree
 `bcm2712-rpi-500.dtb` and the overlay `bcm2712d0.dtbo` in the image come from
 Raspberry Pi's firmware repository, like the other `.dtb` files there.
 
+## Moira (`machine/a500/moira`)
+
+The 68000 of the cycle-exact A500 kernel is **Moira** by **Dirk W. Hoffmann**,
+unchanged. Upstream: https://github.com/dirkwhoffmann/Moira (commit in
+`machine/a500/moira/COMMIT.txt`). MIT licence, see
+`machine/a500/moira/Moira/LICENSE`.
+
 ## stb_image (`machine/arm/ext/stb_image.h`)
 
 PNG/JPEG decoder by Sean Barrett, version 2.34, for your own start picture

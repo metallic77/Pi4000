@@ -2893,6 +2893,12 @@ __asm__ volatile(
                                    "x24", "x25", "x26", "x27",
                                    "x28", "x29", "x30");
 #else
+#ifdef A500_MODE
+    {   /* 2W_Amiga: the cycle-exact A500 runs on core 3, this core draws */
+        extern void a500_core0(const uint8_t *rom);
+        a500_core0((const uint8_t *)0xffffff9000f80000);
+    }
+#endif
     MainLoop();
 #endif
 

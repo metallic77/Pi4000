@@ -1128,6 +1128,9 @@ volatile struct bmhd_shared *bm_hd_test_page(void) { return page; }
    writes reserved[1] = 0x8000 | drives once Kickstart ran its init. */
 int bm_hd_kick_ready(void)
 {
+#ifdef A500_MODE
+    return 1;                       /* no bmhd.device on the A500 */
+#endif
     volatile struct bmhd_shared *s = __atomic_load_n(&page, __ATOMIC_ACQUIRE);
     return s && (s->reserved[1] & 0x8000u);
 }

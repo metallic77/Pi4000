@@ -737,8 +737,29 @@ static void frf_vcia_publish_irq_locked(struct frf_vcia *c, int is_a)
     aga_virtual_cia_irq(is_a ? FRF_INTF_PORTS : FRF_INTF_EXTER, active);
 }
 
+#ifdef A500_MODE
+/* 2W_Amiga: the cycle-exact A500 has CIAs of its own; its keyboard takes the
+   codes from here (core 3) */
+int frf_vcia_keyboard_pop(uint8_t *raw)
+{
+    int r = 0;
+    if (frf_kbd_qr == frf_kbd_qw) return 0;
+    frf_vcia_lock();
+    if (frf_kbd_qr != frf_kbd_qw) {
+        *raw = frf_kbd_q[frf_kbd_qr];
+        frf_kbd_qr = (uint8_t)((frf_kbd_qr + 1u) & (FRF_KBD_QN - 1u));
+        r = 1;
+    }
+    frf_vcia_unlock();
+    return r;
+}
+#endif
+
 static void frf_vcia_keyboard_service_locked(void)
 {
+#ifdef A500_MODE
+    return;
+#endif
     uint64_t now = frf_cntvct();
     uint64_t freq = frf_cntfrq();
 

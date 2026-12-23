@@ -2224,16 +2224,25 @@ static const char *const osd_label_de[OI_N] = {
 /* Areas on the left, values on the right - BMCA's F11 layout, as one list
    per level: the area list (with the actions below it) and one per area. */
 /* F11. The floppy rows are not here: they are F12's own menu. */
+extern int bm_osd_a500(void);       /* the model chosen is the cycle-exact A500 */
 static const uint8_t osd_list_top[] = { OI_CAT_SYSTEM, OI_CAT_MEM, OI_CAT_DISPLAY,
                                         OI_CAT_DRIVES, OI_CAT_PAD, OI_CAT_BT, OI_CAT_WLAN, OI_CAT_SOUND, OI_CAT_MENU, OI_ACT_SAVE, OI_ACT_DEFAULT, OI_ACT_RESTART, OI_ACT_OFF, OI_CLOSE, OI_HELP };
-static const uint8_t osd_list_system[] = { OI_KICK, OI_CPU, OI_CPUSPEED, OI_CHIPSPEED, OI_PICLOCK, OI_PI_MHZ, OI_PI_TEMP, OI_CHIPSET, OI_VIDEO,
+static const uint8_t osd_list_system[] = { OI_MODEL, OI_KICK, OI_CPU, OI_CPUSPEED,
+#ifndef A500_MODE                   /* the exact A500: chip RAM is always at its real speed */
+                                           OI_CHIPSPEED,
+#endif
+                                           OI_PICLOCK, OI_PI_MHZ, OI_PI_TEMP, OI_CHIPSET, OI_VIDEO,
                                            OI_RCTRL, OI_AMIGA_RESET };
 /* like BMCA's "Controller": what each pad button does, autofire, keys */
 static const uint8_t osd_list_pad[] = { OI_PAD_INFO, OI_PAD_PORT, OI_PAD_FIRE, OI_PAD_FIRE2, OI_PAD_UP,
                                         OI_PAD_AUTO, OI_PAD_MENU, OI_PAD_RATE, OI_KBJOY, OI_KB_AUTO, OI_MOUSE_SPEED, OI_PAD_HELD };
 static int osd_learn;               /* OI_PAD_*: waiting for a pad button (the row) */
 static uint32_t osd_learn_prev;     /* buttons held when it began */   /* one machine: no model row */
+#ifdef A500_MODE
+static const uint8_t osd_list_mem[] = { OI_CHIPRAM, OI_FASTRAM };
+#else
 static const uint8_t osd_list_mem[] = { OI_CHIPRAM, OI_FASTRAM, OI_EMURAM };
+#endif
 static const uint8_t osd_list_wlan[] = { OI_WLAN_ON, OI_WLAN_NET, OI_WLAN_STATE, OI_WLAN_ADDR, OI_WLAN_SMB, OI_WLAN_SMBPW, OI_WLAN_AMIGA };   /* v1.28 */   /* Fast RAM: always the most (bm_cfg.c) - shown, not changeable */
 static const uint8_t osd_list_display[] = { OI_SCAN, OI_SHAPE, OI_MASK, OI_LOOK, OI_SIZE, OI_SCALE,
                                             OI_BRIGHT, OI_GAMMA, OI_FLICKER, OI_DISPLAY_DETAIL,
@@ -2273,11 +2282,16 @@ static const uint8_t *osd_bt_rows(int *n)
 static int osd_bt_forget;           /* Gekoppelt: second Enter forgets them all */
 static int osd_hd_scanned;          /* amiga/hdf + amiga/hdd read once per menu opening */
 /* like BMCA: how many floppy drives, and DH0-DH3 (an image, a folder or off) */
+#ifdef A500_MODE
+static const uint8_t osd_list_drives[] = { OI_NFLOPPY, OI_FLTURBO };
+static const uint8_t osd_list_drives_nousb[] = { OI_NFLOPPY, OI_FLTURBO };
+#else
 static const uint8_t osd_list_drives[] = { OI_NFLOPPY, OI_FLTURBO, OI_DH0, OI_DH1, OI_DH2, OI_DH3, OI_CD0, OI_CD0AUTO,
                                            OI_USB, OI_USBAUTO, OI_HDINFO, OI_HDFNEW };   /* v1.57: the USB stick */
 /* Pi 3 and Zero 2 W: no USB0: (their USB stack has no sticks for the Amiga yet) - the two rows are left out */
 static const uint8_t osd_list_drives_nousb[] = { OI_NFLOPPY, OI_FLTURBO, OI_DH0, OI_DH1, OI_DH2, OI_DH3, OI_CD0, OI_CD0AUTO,
                                                  OI_HDINFO, OI_HDFNEW };
+#endif
 static int osd_pick = -1, osd_pick_row;   /* DHn: the choice list is open (n), its row; 4 = CD0 */
 #define PICK_CD 4
 #define OSD_LIST(a) a, (int)sizeof(a)
@@ -2357,6 +2371,9 @@ static int osd_peek68k(uint32_t a, uint32_t *v)
     /* v1.26: word alignment is enough, as on the 68k - ExecBase->MemList
        sits at +322, and with ExecBase on a long boundary that read always
        failed: the menu showed the Z3 board's 128 MB, never AmigaOS's total */
+#ifdef A500_MODE
+    return 0;                       /* nothing of the A500 is at 68k addresses here */
+#endif
     if (a & 1) return 0;
     uintptr_t ph = mmu_virt2phys((uintptr_t)a);
     if (ph == (uintptr_t)-1 || mmu_virt2phys((uintptr_t)a + 3) == (uintptr_t)-1) return 0;
@@ -2718,8 +2735,8 @@ static void osd_value_text(int item, char *buf)
         return;
     }
     case OI_KICK: bm_osd_kick_text(buf, 19); return;
-    case OI_CPU: s = "68040 JIT"; break;
-    case OI_CHIPSET: s = bm_osd_ecs() ? "ECS" : "AGA"; break;
+    case OI_CPU: s = !bm_osd_a500() ? "68040 JIT" : osd_en() ? "68000 (exact)" : "68000 (genau)"; break;
+    case OI_CHIPSET: s = bm_osd_ecs() ? "ECS" : bm_osd_a500() ? "OCS" : "AGA"; break;
     case OI_VIDEO: {
         extern int bm_osd_ntsc_pending(void);
         s = bm_osd_ntsc() ? (bm_osd_ntsc_pending() ? (osd_en() ? "NTSC (restart)" : "NTSC (Neustart)") : "NTSC")
@@ -2728,6 +2745,7 @@ static void osd_value_text(int item, char *buf)
     }
     case OI_CHIPRAM: v = bm_osd_chip_kb(); s = v == 512 ? "512 KB" : v == 1024 ? "1 MB" : "2 MB"; break;
     case OI_FASTRAM: {
+        if (bm_osd_a500()) { s = "512 KB Slow"; break; }
         /* Pi4000: what AmigaOS has, like the Workbench title - free and
            total of every memory that is not Chip RAM, in bytes */
         uint32_t fr, tot;
@@ -2996,6 +3014,8 @@ static void osd_value_text(int item, char *buf)
             osd_num(p, bm_osd_sd_err());
             return;
         }
+        else if (osd_act_result == -8) s = osd_en() ? "No kernel file" : "Kernel fehlt";
+        else if (osd_act_result == -9) s = osd_en() ? "No Kickstart 1.3" : "Kick 1.3 fehlt";
         else if (osd_act_result < 0) { char *p = buf; const char *e = osd_en() ? "Error " : "Fehler "; while (*e) *p++ = *e++; osd_num(p, osd_act_result); return; }
         else if (osd_act_result == 2) s = osd_en() ? "Saved" : "Gespeichert";
         else if (osd_confirm == OI_ACT_SAVE) s = osd_en() ? "Enter = yes" : "Enter = ja";
@@ -3149,7 +3169,7 @@ static void osd_change(int item, int dir)
     }
     case OI_HDINFO: case OI_KBINFO: case OI_KBTIME: return;
     case OI_KBJOY:     bm_osd_kbjoy_set((bm_osd_kbjoy() + 4 + dir) % 4); return;
-    case OI_PICLOCK: bm_osd_clock_set(bm_osd_clock_pct() + 10 * dir); return;
+    case OI_PICLOCK: bm_osd_clock_set(bm_osd_clock_pct() + 5 * dir); return;   /* 2W_Amiga: 5 % steps */
     case OI_FLTURBO: bm_osd_turbo_set(!bm_osd_turbo()); return;
     case OI_HDMIMODE: {   /* v1.15: Automatisch, 720p, 1080p, the monitor's own - in that order */
         static const int ord[4] = { 4, 2, 0, 1 };
@@ -3406,7 +3426,7 @@ static void flp_enter(void)
         toast(df[flp_drive], bm_flp_drive_name(flp_drive));
         return;
     }
-    flp_msg = rc == -2 ? -2 : rc == -20 ? -20 : -1;
+    flp_msg = rc == -2 || rc == -20 || rc == -4 || rc == -5 ? rc : -1;
 }
 static void flp_back(void)
 {
@@ -3690,7 +3710,7 @@ int aga_osd_key(int code, int up)
         if (up || osd_mode < 1) return 0;
         /* Legacy: LCtrl + LAlt/LShift + F12 opens the settings */
         if (code == 0x7e && lctrl && (lalt || lshift)) {
-            osd_set_open(1); osd_direct = 0; osd_show(0, 0, 0); return 1;
+            osd_set_open(1); return 1;   /* 2W_Amiga: osd_set_open shows the last left-bar area */
         }
         /* F12: floppy menu */
         if (code == 0x7e) {
@@ -3698,7 +3718,7 @@ int aga_osd_key(int code, int up)
         }
         /* F11: settings */
         if (code == 0x7f) {
-            osd_set_open(1); osd_direct = 0; osd_show(0, 0, 0); return 1;
+            osd_set_open(1); return 1;   /* 2W_Amiga: osd_set_open shows the last left-bar area */
         }
         return 0;
     }
@@ -3777,12 +3797,21 @@ static uint64_t osd_flick_from;
 
 extern void frf_osd_set_cpu_pause(int on);
 extern void aga_dim(int on);
+/* 2W_Amiga: F11 opens on the area of the left bar that was last in use
+   (it always started on the first one) - kept while the Pi runs */
+static int osd_last_left;
 static void osd_set_open(int on)
 {
+    if (!on && osd_open) {
+        int r = osd_level ? -1 : osd_row;
+        if (osd_level)
+            for (int k = 0; k < (int)sizeof osd_list_top; k++) if (osd_list_top[k] == osd_cat) r = k;
+        if (r >= 0 && r < (int)sizeof osd_list_top) osd_last_left = r;
+    }
     if (!on != !osd_open) { extern void bm_log_ev(int, int, int, uint32_t); bm_log_ev(5, 0, on ? 1 : 0, 0); }
     osd_pick = -1;
     if (on && !osd_open) osd_hd_scanned = 0;
-    if (on && !osd_open) { osd_direct = 0; osd_show(0, 0, 0); }
+    if (on && !osd_open) { osd_direct = 0; osd_show(0, 0, osd_last_left); }
     if (!on != !osd_open) aga_dim(on);           /* the Amiga picture darker behind the menu */
     osd_open = on;
     if (on) {
@@ -4176,6 +4205,8 @@ static void flp_draw(const struct osd_fb *f)
         flp_msg == 4  ? (en ? "Blank disk made - Enter inserts it" : "Leere Diskette angelegt - Enter legt sie ein") :
         flp_msg == -2 ? (en ? "Disk was written - it stays in" : "Diskette beschrieben - bleibt drin") :
         flp_msg == -20? (en ? "SD card busy - press F12 again" : "SD-Karte belegt - F12 nochmal") :
+        flp_msg == -4 ? (en ? "No memory for the disk - eject first" : "Kein Speicher - erst auswerfen") :
+        flp_msg == -5 ? (en ? "Not an 880 KB ADF" : "Kein ADF mit 880 KB") :
         flp_msg == -1 ? (en ? "Could not read the image" : "Image konnte nicht gelesen werden") :
         flp_msg == -3 ? (en ? "Could not save" : "Konnte nicht speichern") :
         NULL;
@@ -4617,7 +4648,8 @@ static void osd_draw(const struct osd_fb *f)
             if (v[0]) {
                 /* v1.10: values the menu only shows (temperature, clock, CPU,
                    Fast RAM, ...) greyed and without the < > */
-                int ro = it == OI_CPU || it == OI_FASTRAM || it == OI_EMURAM || it == OI_HDINFO || it == OI_KBINFO ||
+                int ro = it == OI_CPU ||
+                         it == OI_FASTRAM || it == OI_EMURAM || it == OI_HDINFO || it == OI_KBINFO ||
                          it == OI_KBTIME || it == OI_PAD_INFO || it == OI_PAD_HELD || it == OI_PI_TEMP ||
                          it == OI_PI_MHZ || it == OI_BT_STATE || it == OI_WLAN_NET || it == OI_WLAN_STATE || it == OI_WLAN_ADDR ||
                          it == OI_WLAN_SMB || it == OI_WLAN_SMBPW ||

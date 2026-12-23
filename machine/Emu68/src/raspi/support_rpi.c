@@ -143,6 +143,9 @@ static void putByteLog(void *io_base, char chr)
 {
     if (bm_klog_head_n < sizeof bm_klog_head) bm_klog_head[bm_klog_head_n++] = chr;
     else { bm_klog_tail[bm_klog_tail_n & 65535u] = chr; bm_klog_tail_n++; }
+#ifdef QEMU_TEST
+    return;
+#endif
 #ifdef AGA_PI5     /* no serial text: the pins are on the RP1 chip */
     extern void pi500_putc(char c);
     (void)io_base;

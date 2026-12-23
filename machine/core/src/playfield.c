@@ -42,6 +42,9 @@
 #include <stdlib.h>
 #endif
 #include "internal.h"
+#ifdef A500_EXACT
+#include <stddef.h>
+#endif
 
 #define HARD_DDF_START 0x18
 #define HARD_DDF_STOP  0xD8
@@ -77,7 +80,18 @@ volatile uint32_t aga_cpu_pt_n[4], aga_cpu_pt_hmax[4];
    party efekt) - bez obzira je li postavljeno prije početka dohvaćanja retka ili tijekom njega */
 static inline int fetch_planes(const playfield_t *p)
 {
+#ifdef A500_EXACT
+    if (p->planes == 7) return 4;      /* OCS: BPU 7 fetches four planes ... */
+#endif
     return p->planes > p->maxplanes ? 0 : p->planes;
+}
+/* planes shown: OCS with BPU 7 shows six, 5 and 6 from BPL5DAT/BPL6DAT as they stand */
+static inline int shown_planes(const playfield_t *p)
+{
+#ifdef A500_EXACT
+    if (p->planes == 7) return 6;
+#endif
+    return fetch_planes(p);
 }
 
 static inline int slot_plane(int maxplanes, int cyc)
@@ -104,6 +118,21 @@ static inline uint32_t ehb_shown(const aga_t *a, uint32_t raw)
 }
 static uint16_t line_bplcon0, line_bplcon1, line_bplcon2, line_bplcon3, line_bplcon4;
 
+#ifdef A500_EXACT
+/* the clocks of one fetch block its planes take, bit 0 the block's first */
+static inline uint64_t x_slots(const playfield_t *p)
+{
+    static uint8_t tab[9][9];            /* by maxplanes and planes; 0 = not worked out */
+    int np = fetch_planes(p);
+    if (!np) return 0;
+    uint8_t *t = &tab[p->maxplanes][np];
+    if (!*t) for (int c = 0; c < p->maxplanes; c++) if (slot_plane(p->maxplanes, c) <= np) *t |= (uint8_t)(1u << c);
+    return *t;
+}
+#endif
+#ifdef A500_EXACT
+static void x_job_start(aga_t *a);
+#endif
 static void calcdiw(playfield_t *p, int maxhpos);
 
 void pf_reset(aga_t *a)
@@ -344,6 +373,16 @@ static inline uint32_t pf_now(const aga_t *a) { return a->line_no * 228u + (uint
 void pf_color_write(aga_t *a, int num, uint16_t v, int hpos)
 {
     playfield_t *p = &a->pf;
+#ifdef A500_EXACT
+    if (p->ecs_forced) {                 /* OCS: twelve bits, 32 colours, nothing else */
+        uint32_t c = ((v & 0xF00u) << 8 | (v & 0xF0u) << 4 | (v & 0xFu)) * 0x11u;
+        if (c == a->color[num]) return;
+        a->color[num] = c;
+        if (a->tone_on) a->color_b[num] = bright_rgb(a, c);
+        aga_record_change(a, LC_COLOR + (uint32_t)num, c);
+        return;
+    }
+#endif
     int rdram = (p->bplcon2 & BPLCON2_RDRAM) != 0;
     if (rdram && !p->ecs_mode) return;          /* AGA Lisa umjesto toga čita */
     if (p->ecs_mode && !rdram) {                /* (a shadow AGA paleta se ostavlja na miru) */
@@ -488,7 +527,7 @@ void pf_write(aga_t *a, uint32_t reg, uint16_t v, int hpos)
         expand_fmodes(p);
         if (p->fetch_active) {
             if (p->line_planes == 0) latch_line(p);
-            if (fetch_planes(p) > p->line_planes) p->line_planes = fetch_planes(p);
+            if (shown_planes(p) > p->line_planes) p->line_planes = shown_planes(p);
         }
         spr_expand_res(a);
         aga_record_change(a, BPLCON0, v);
@@ -555,6 +594,9 @@ void pf_write(aga_t *a, uint32_t reg, uint16_t v, int hpos)
         p->ddfstop = v & 0xFE; calcdiw(p, aga_short_line(a));
         break;
     case FMODE:
+#ifdef A500_EXACT
+        break;
+#endif
         pf_sync(a, hpos);
         if (v & 0xC00F) {                        /* širina fetcha/spritea, BSCAN2, SSCAN2 */
             p->aga_fetch_seen = 1;
@@ -617,6 +659,9 @@ void pf_start_line(aga_t *a)
         p->blocks_dirty = 0;
     }
 
+#ifdef A500_EXACT
+    if (a->xr) { x_job_start(a); return; }
+#endif
     if (a->tone_on) {
         if (a->bright_dirty) {                   /* nova razina, ili boje postavljene oko pf_color_write */
             for (int i = 0; i < 256; i++) a->color_b[i] = bright_rgb(a, a->color[i]);
@@ -631,6 +676,156 @@ void pf_start_line(aga_t *a)
     line_bplcon0 = p->bplcon0; line_bplcon1 = p->bplcon1; line_bplcon2 = p->bplcon2;
     line_bplcon3 = pf_con3(p); line_bplcon4 = pf_con4(p);
 }
+
+#ifdef A500_EXACT
+/* ---- the drawing on another core -------------------------------------------
+   The chipset core fills a job a line with what the line's drawing depends on;
+   the other one has an aga_t of its own that the job is unpacked into and draws
+   from there (pf_x_draw). One writer, one reader. The palette is not in the job:
+   the drawing side keeps its own and applies the line's changes to it, as the
+   drawing does anyway; only when changes went by unseen it comes whole. */
+#define XJOBS 32
+#define XPF_A offsetof(playfield_t, res)
+#define XPF_N (offsetof(playfield_t, bits) - XPF_A)
+#define XSP_A offsetof(aga_t, spr)
+#define XSP_N (offsetof(aga_t, aud) - XSP_A)
+#define XRE_A offsetof(aga_t, sprres_line0)
+#define XRE_N (offsetof(aga_t, spv) - XRE_A)
+typedef struct xjob {
+    int y, vpos, clx, any_sprite, have_data, nchanges, nblocks, pal, tone_on;
+    int nsprev, sprev_full, fb_cur, weave_now, weave_fill, weave_row, delayoffset, ecs_mode;
+    unsigned spr_touched;
+    uint16_t con[5], clxcon, clxcon2, fmode;
+    uint8_t pf[XPF_N], sp[XSP_N], re[XRE_N];
+    int16_t delay1[AGA_MAX_BLOCKS], delay2[AGA_MAX_BLOCKS];
+    uint64_t blocks[AGA_MAX_BLOCKS][AGA_MAX_PLANES];
+    linechange_t changes[AGA_LINE_CHANGES];
+    sprev_t sprev[AGA_SPR_EVENTS];
+    uint32_t color[256];
+    uint8_t lut[256];
+} xjob_t;
+struct xrender {
+    uint32_t head __attribute__((aligned(64)));      /* lines handed over */
+    uint32_t tail __attribute__((aligned(64)));      /* lines drawn */
+    void (*idle)(void);                              /* called while one side waits for the other */
+    uint32_t full;                                   /* times the chipset had to wait for a free job */
+    aga_t r;
+    xjob_t job[XJOBS];
+};
+size_t aga_x_render_size(void) { return sizeof(struct xrender); }
+/* mem: aga_x_render_size() bytes, 64-aligned, zero. After aga_reset, before anything runs. */
+void aga_x_render_start(aga_t *a, void *mem, void (*idle)(void))
+{
+    struct xrender *x = mem;
+    x->idle = idle;
+    x->r.cfg = a->cfg; x->r.hooks = a->hooks;
+    x->r.pf.bplcon4 = a->pf.bplcon4; x->r.pf.bplcon3 = a->pf.bplcon3;
+    a->xpal_dirty = 1;
+    a->xr = x;
+}
+void aga_x_render_counters(aga_t *a, uint32_t **head, uint32_t **tail) { *head = &a->xr->head; *tail = &a->xr->tail; }
+void aga_x_render_drain(aga_t *a)
+{
+    struct xrender *x = a->xr;
+    if (!x) return;
+    while (__atomic_load_n(&x->tail, __ATOMIC_ACQUIRE) != x->head) x->idle();
+    a->clxdat |= x->r.clxdat; x->r.clxdat = 0;
+}
+static xjob_t *x_job(struct xrender *x)
+{
+    if (x->head - __atomic_load_n(&x->tail, __ATOMIC_ACQUIRE) >= XJOBS) {
+        x->full++;
+        while (x->head - __atomic_load_n(&x->tail, __ATOMIC_ACQUIRE) >= XJOBS) x->idle();
+    }
+    return &x->job[x->head % XJOBS];
+}
+static void x_job_start(aga_t *a)
+{
+    playfield_t *p = &a->pf;
+    a->xcon[0] = p->bplcon0; a->xcon[1] = p->bplcon1; a->xcon[2] = p->bplcon2;
+    a->xcon[3] = pf_con3(p); a->xcon[4] = pf_con4(p);
+    if (a->bright_dirty) { a->bright_dirty = 0; a->xpal_dirty = 1; }
+    a->xpal_here = a->xpal_dirty;
+    if (a->xpal_here) memcpy(x_job(a->xr)->color, a->color, sizeof a->color);
+}
+static void x_job_push(aga_t *a, int y, int clx, int any_sprite, int have_data)
+{
+    struct xrender *x = a->xr;
+    xjob_t *j = x_job(x);
+    const playfield_t *p = &a->pf;
+    j->y = y; j->vpos = a->vpos; j->clx = clx; j->any_sprite = any_sprite; j->have_data = have_data;
+    j->pal = a->xpal_here; j->tone_on = a->tone_on;
+    if (j->pal) memcpy(j->lut, a->bright_lut, sizeof j->lut);
+    j->fb_cur = a->fb_cur; j->weave_now = a->weave_now; j->weave_fill = a->weave_fill; j->weave_row = a->weave_row;
+    memcpy(j->con, a->xcon, sizeof j->con);
+    j->clxcon = a->clxcon; j->clxcon2 = a->clxcon2; j->fmode = p->fmode;
+    j->delayoffset = p->line_delayoffset; j->ecs_mode = p->ecs_mode;
+    memcpy(j->pf, (const char *)p + XPF_A, XPF_N);
+    j->spr_touched = a->spr_touched;
+    j->nsprev = 0;
+    if (any_sprite || a->spr_touched) {
+        memcpy(j->sp, (const char *)a + XSP_A, XSP_N);
+        memcpy(j->re, (const char *)a + XRE_A, XRE_N);
+        j->nsprev = a->nsprev; j->sprev_full = a->sprev_full;
+        memcpy(j->sprev, a->sprev, (size_t)a->nsprev * sizeof a->sprev[0]);
+    }
+    int nb = have_data ? p->line_blocks : 0;
+    if (nb > AGA_MAX_BLOCKS) nb = AGA_MAX_BLOCKS;
+    j->nblocks = nb;
+    memcpy(j->blocks, p->blockdata, (size_t)nb * sizeof p->blockdata[0]);
+    memcpy(j->delay1, p->blockdelay1, (size_t)nb * sizeof p->blockdelay1[0]);
+    memcpy(j->delay2, p->blockdelay2, (size_t)nb * sizeof p->blockdelay2[0]);
+    j->nchanges = a->nchanges;
+    memcpy(j->changes, a->changes, (size_t)a->nchanges * sizeof a->changes[0]);
+    a->xpal_dirty = a->nchanges >= AGA_LINE_CHANGES;     /* some may not have been noted */
+    __atomic_store_n(&x->head, x->head + 1, __ATOMIC_RELEASE);
+}
+void pf_x_draw(aga_t *a, int y, int clx, int any_sprite, int have_data);
+/* the drawing core: draw one line if there is one; 1 = did */
+int aga_x_render_poll(aga_t *a)
+{
+    struct xrender *x = a->xr;
+    uint32_t t = x->tail;
+    if (__atomic_load_n(&x->head, __ATOMIC_ACQUIRE) == t) return 0;
+    const xjob_t *j = &x->job[t % XJOBS];
+    aga_t *r = &x->r;
+    playfield_t *p = &r->pf;
+    r->vpos = j->vpos;
+    r->fb_cur = j->fb_cur; r->weave_now = j->weave_now; r->weave_fill = j->weave_fill; r->weave_row = j->weave_row;
+    for (int i = 0; i < 3; i++) r->fb[i] = a->fb[i];
+    r->fb_external = a->fb_external;
+    r->mask_on = a->mask_on; r->mask_x0 = a->mask_x0; r->mask_y0 = a->mask_y0; r->mask_x1 = a->mask_x1; r->mask_y1 = a->mask_y1;
+    r->clxcon = j->clxcon; r->clxcon2 = j->clxcon2;
+    memcpy((char *)p + XPF_A, j->pf, XPF_N);
+    p->fmode = j->fmode; p->line_delayoffset = j->delayoffset; p->ecs_mode = j->ecs_mode;
+    r->spr_touched = j->spr_touched;
+    if (j->any_sprite || j->spr_touched) {
+        memcpy((char *)r + XSP_A, j->sp, XSP_N);
+        memcpy((char *)r + XRE_A, j->re, XRE_N);
+        r->nsprev = j->nsprev; r->sprev_full = j->sprev_full;
+        memcpy(r->sprev, j->sprev, (size_t)j->nsprev * sizeof r->sprev[0]);
+    }
+    memcpy(p->blockdata, j->blocks, (size_t)j->nblocks * sizeof p->blockdata[0]);
+    memcpy(p->blockdelay1, j->delay1, (size_t)j->nblocks * sizeof p->blockdelay1[0]);
+    memcpy(p->blockdelay2, j->delay2, (size_t)j->nblocks * sizeof p->blockdelay2[0]);
+    r->nchanges = j->nchanges;
+    memcpy(r->changes, j->changes, (size_t)j->nchanges * sizeof r->changes[0]);
+    r->tone_on = j->tone_on;
+    if (j->pal) {
+        memcpy(r->bright_lut, j->lut, sizeof j->lut);
+        for (int i = 0; i < 256; i++) {
+            line_raw[i] = j->color[i];
+            line_color[i] = r->tone_on ? bright_rgb(r, j->color[i]) : j->color[i];
+        }
+        for (int i = 0; i < 32; i++) line_ehb[i] = ehb_shown(r, j->color[i]);
+    }
+    line_bplcon0 = j->con[0]; line_bplcon1 = j->con[1]; line_bplcon2 = j->con[2];
+    line_bplcon3 = j->con[3]; line_bplcon4 = j->con[4];
+    pf_x_draw(r, j->y, j->clx, j->any_sprite, j->have_data);
+    __atomic_store_n(&x->tail, t + 1, __ATOMIC_RELEASE);
+    return 1;
+}
+#endif
 
 /* OR `nbits` bitova `data` (MSB prvi, data poravnat desno) u ravninu `plane` na bit-poziciju `pos`. */
 static inline void put_bits(playfield_t *p, int plane, int pos, uint64_t data, int nbits)
@@ -654,7 +849,9 @@ static inline __attribute__((always_inline)) void fetch_plane(aga_t *a, int plan
     playfield_t *p = &a->pf;
     uint32_t addr = p->bplpt[plane];
     uint64_t data;
+#ifndef A500_EXACT                       /* there the map says who has the clock (pf_x_map) */
     aga_trace_at(a, hpos, AGA_DMA_BITPLANE, (uint16_t)(BPL1DAT + 2 * plane), addr);
+#endif
     switch (p->line_fm) {
     case 0:  data = chip_rd16(a, addr); p->bplpt[plane] += 2; break;
     case 1:  data = chip_rd32(a, addr); p->bplpt[plane] += 4; break;
@@ -674,6 +871,13 @@ static inline __attribute__((always_inline)) void complete_block(playfield_t *p,
     if (block < AGA_MAX_BLOCKS) {
         p->blockdelay1[block] = (int16_t)p->line_delay1;
         p->blockdelay2[block] = (int16_t)p->line_delay2;
+#ifdef A500_EXACT
+        if (p->planes == 7) {
+            p->blockdata[block][4] = p->bpldat[4];
+            p->blockdata[block][5] = p->bpldat[5];
+            if (block >= p->blocks_dirty) p->blocks_dirty = block + 1;
+        }
+#endif
     }
 }
 
@@ -839,10 +1043,35 @@ void pf_sync(aga_t *a, int hpos)
                 p->fetch_active = 1;
                 p->fetch_cycle = 0;
                 p->fetch_start_h = h;
-                p->line_planes = fetch_planes(p);
+                p->line_planes = shown_planes(p);
                 latch_line(p);
             }
         }
+#ifdef A500_EXACT
+        /* a whole 16-pixel block that is not the last, all of it due */
+        if (p->fetch_active && p->line_fm == 0 && !(p->fetch_cycle & (p->fetchstart - 1)) &&
+            h + p->fetchstart <= hpos && h + p->fetchstart < a->maxhpos &&
+            p->fetch_cycle + p->fetchstart < p->fetch_total) {
+            int block = p->fetch_cycle >> p->fetchstart_shift, np = fetch_planes(p);
+            if (block < AGA_MAX_BLOCKS) {
+                uint64_t any = 0;
+                for (int i = 0; i < np; i++) {
+                    uint64_t d = chip_rd16(a, p->bplpt[i]);
+                    p->bplpt[i] += 2; any |= d;
+                    p->blockdata[block][i] = d;
+                }
+                if (any) a->pf_data_nonzero = 1;
+                if (np && block >= p->blocks_dirty) p->blocks_dirty = block + 1;
+                uint64_t sl = x_slots(p);
+                p->slot_used[h >> 6] |= sl << (h & 63);
+                if ((h & 63) > 56) p->slot_used[(h >> 6) + 1] |= sl >> (64 - (h & 63));
+                complete_block(p, block);
+                p->fetch_cycle += p->fetchstart;
+                h += p->fetchstart - 1;
+                continue;
+            }
+        }
+#endif
         if (p->fetch_active) {
             fetch_step(a, h, 1);
             if (p->fetch_cycle >= p->fetch_total || h + 1 >= a->maxhpos)
@@ -852,6 +1081,54 @@ void pf_sync(aga_t *a, int hpos)
     p->fetch_last_hpos = hpos;
 }
 
+#ifdef A500_EXACT
+/* The colour clocks of this line the bitplanes take, into xbusy: what has been
+   fetched (slot_used) and what will be, as the registers stand. The fetch itself
+   runs behind, in pf_sync: before anything it depends on changes (its registers,
+   DMACON, chip RAM written by the 68000 or the blitter) and at the line's end.
+   whole: at the line's start; else only the clocks after the beam's change. */
+void pf_x_map(aga_t *a, int whole)
+{
+    playfield_t *p = &a->pf;
+    uint64_t m[4], tmp[4];
+    const uint64_t *src = m;
+    int h = 0, c = 0, total = 0, st = p->plfstrt + DDF_OFFSET;
+    if (p->fetch_active) { h = p->fetch_last_hpos; c = p->fetch_cycle; total = p->fetch_total; }
+    else if (!p->fetch_done && st >= p->fetch_last_hpos && p->vdiw && aga_dma_enabled(a, DMAF_BPLEN)
+             && p->plfstop >= p->plfstrt) {
+        h = st;
+        total = ((p->plfstop - p->plfstrt + p->fetchunit - 1) & ~(p->fetchunit - 1)) + p->fetchunit;
+    }
+    int np = fetch_planes(p);
+    if (!np) total = 0;
+    uint32_t key = 0;
+    if (whole) {                         /* most lines are as the one before */
+        key = total ? (uint32_t)h | (uint32_t)total << 8 | (uint32_t)np << 17 | (uint32_t)p->fetchstart_shift << 21
+                      | (uint32_t)p->maxplanes << 24 | 1u << 28 | (uint32_t)a->lol << 29 : 1u << 30;
+        src = a->xmap;
+    } else memcpy(m, p->slot_used, sizeof m);
+    if (!whole || key != a->xmap_key) {
+        uint64_t *d = whole ? a->xmap : m;
+        if (whole) { memset(d, 0, sizeof m); a->xmap_key = key; }
+        for (; c < total && h < a->maxhpos; c++, h++) {
+            int cyc = c & (p->fetchstart - 1);
+            if (cyc < p->maxplanes && slot_plane(p->maxplanes, cyc) <= np) d[h >> 6] |= 1ull << (h & 63);
+        }
+    }
+    tmp[0] = src[0] << 1;
+    for (int i = 1; i < 4; i++) tmp[i] = src[i] << 1 | src[i - 1] >> 63;
+    if (whole) {
+        for (int i = 0; i < 4; i++) a->xbusy[i] |= tmp[i];
+        return;
+    }
+    int from = a->hpos + 2;              /* the beam's own clock is bit hpos + 1 */
+    for (int i = 0; i < 4; i++) {
+        uint64_t keep = from >= 64 * (i + 1) ? ~0ull : from <= 64 * i ? 0 : (1ull << (from & 63)) - 1;
+        a->xbusy[i] = (a->xbusy[i] & keep) | ((a->xfix[i] | tmp[i]) & ~keep);
+    }
+}
+#endif
+
 /* Je li colour clock hpos slot koji je bitplane DMA uzeo? Ono što je dohvaćanje
    učinilo ondje, a ne što BPLCON0 kaže sada: BPLCON0 upis stiže do dohvaćanja
    BPLCON0_DMA_DELAY clockova kasnije, a ti su slotovi već otišli
@@ -859,6 +1136,9 @@ void pf_sync(aga_t *a, int hpos)
 int pf_is_bpl_slot(aga_t *a, int hpos)
 {
     playfield_t *p = &a->pf;
+#ifdef A500_EXACT
+    if (hpos == a->hpos) return x_busy(a, hpos);
+#endif
     pf_sync(a, hpos + 1);
     if (hpos < 0 || hpos >= 256) return 0;
     return (int)((p->slot_used[hpos >> 6] >> (hpos & 63)) & 1);
@@ -1616,6 +1896,9 @@ void pf_finish_line(aga_t *a)
        novi posljednji clock. Njegov posljednji blok i modulosi duguju se
        svejedno - dugovi se plaćaju. */
     if (p->fetch_active) end_fetch(a, a->maxhpos - 1);
+#ifdef A500_EXACT
+    if (a->nchanges) a->xpal_dirty = 1;  /* until the line is handed over (x_job_push) */
+#endif
     int y = a->vpos - AGA_OUT_TOP;
     if (!a->cfg.render || y < 0 || y >= AGA_OUT_H) return;
 
@@ -1644,6 +1927,16 @@ void pf_finish_line(aga_t *a)
     if (a->frame_skip && !(clx && (any_sprite || a->spr_touched || !(a->clxdat & 1)))) return;
     a->perf[5]++;
     if (any_sprite || a->spr_touched) a->perf[6]++;
+#ifdef A500_EXACT
+    if (a->xr) x_job_push(a, y, clx, any_sprite, have_data);
+    else       pf_x_draw(a, y, clx, any_sprite, have_data);
+}
+/* the line drawn: here or, from a job, on the other core */
+void pf_x_draw(aga_t *a, int y, int clx, int any_sprite, int have_data)
+{
+    playfield_t *p = &a->pf;
+    uint32_t *out = a->linebuf;
+#endif
     int nbits = 0, x0 = 0;
     if (have_data) {
         int W = 16 << p->line_fm;

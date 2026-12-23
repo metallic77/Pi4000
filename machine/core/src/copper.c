@@ -108,6 +108,9 @@ void cop_blitter_done(aga_t *a)
 
 static int cop_reg_allowed(const aga_t *a, uint32_t reg)
 {
+#ifdef A500_EXACT
+    if (a->cop.danger && !aga_x_ecs) return reg >= 0x40;      /* OCS + CDANG: the blitter, no more */
+#endif
     if (a->cop.danger) return 1;              /* AGA + CDANG: sve */
     return reg >= 0x80;
 }
@@ -288,6 +291,13 @@ void cop_sync(aga_t *a, int until)
                     c->last_hpos = until;
                     return;
                 }
+#ifdef A500_EXACT
+                /* the clock the copper wakes in is its own: the 68000 does not
+                   get it. Loonies/TTE "Twelve Jokers in a Deck" counts on it:
+                   its row of 4 lines is 908 colour clocks only with this one
+                   (906 a row and 2 lost a line without). */
+                aga_trace_at(a, c_hpos, AGA_DMA_COPPER, 0x1FE, 0);
+#endif
                 c->state = COP_read1;
                 c->wake_ok = 0;
                 /* WAIT koji je već zadovoljen kad redak počinje budi copper jedan
@@ -313,3 +323,38 @@ void cop_sync(aga_t *a, int until)
     }
     c->last_hpos = until;
 }
+
+#ifdef A500_EXACT
+/* cop_sync for the one even clock h, which is the beam's: the two fetches of a
+   MOVE here, the rest there. The caller has checked that the copper can act. */
+void cop_x_step(aga_t *a, int h)
+{
+    copper_t *c = &a->cop;
+    if (h < 2) return;                   /* a line offers the copper clock 2 first (cop_start_line) */
+    if (c->delay == 0) {
+        if (c->state == COP_read1 && !c->reload) {
+            if (x_busy(a, h)) return;
+            aga_trace_at(a, h, AGA_DMA_COPPER, 0x8C, c->pc);
+            c->i1 = chip_rd16(a, c->pc);
+            c->pc += 2;
+            c->state = COP_read2;
+            return;
+        }
+        if (c->state == COP_read2 && !c->ignore_next && !(c->i1 & 1) && (c->i1 & 0x1FE) >= COLOR00
+            && (c->i1 & 0x1FE) < COLOR00 + 64) {
+            if (x_busy(a, h)) return;
+            aga_trace_at(a, h, AGA_DMA_COPPER, c->i1 & 0x1FE, c->pc);
+            c->i2 = chip_rd16(a, c->pc);
+            c->pc += 2;
+            a->perf[4]++;
+            c->in_move = 1;
+            aga_custom_wput(a, c->i1 & 0x1FE, c->i2);
+            c->in_move = 0;
+            c->state = COP_read1;
+            return;
+        }
+    }
+    c->last_hpos = h - 1;
+    cop_sync(a, h + 1);
+}
+#endif
