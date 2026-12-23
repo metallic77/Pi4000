@@ -17,16 +17,25 @@ extern int aga_disk_turbo, aga_disk_ndrives, aga_x_ecs;
 using namespace moira;
 
 #ifdef A500_KERNEL
-static uint8_t *chip, *slow; static const uint8_t *rom;
+static uint8_t *chip, *slow, *fast; static const uint8_t *rom;
 #else
-static uint8_t chip[0x100000], slow[0x80000], rom[0x80000];
+static uint8_t chip[0x100000], slow[0x80000], fast[0x800000], rom[0x80000];
 #endif
 static u32 chip_size = 0x80000;         /* 512 KB, or 1 MB (ECS Agnus) */
+/* Fast RAM: a Zorro II board of 1, 2, 4 or 8 MB (0: none). The Kickstart finds it
+   at $E80000 and gives it its place, fast_at; until then it is not there. No
+   other chip uses this memory, so the 68000 never waits for it and gets it at
+   its own full speed, as on an accelerator card. */
+static u32 fast_size, fast_at; static uint8_t fast_lo; static bool fast_done;
 static aga_t *aga;
 static aga_x_view_t X;
 static Moira *cpu;
 static int ovl = 1, trace_on;
 static uint64_t cpu_waits;
+/* F12 WHDLOAD (Pi only): the driver of the folder drives as a ROM at $F00000
+   and, at $F40000, the memory it shares with the kernel (machine/arm/bm_hd.h).
+   Not there in any other start. Not on the 7 MHz bus: like the ROM. */
+static const uint8_t *hd_rom; static u32 hd_rom_n, hd_page_n; static volatile uint8_t *hd_page;
 
 /* ---- keyboard --------------------------------------------------------------
    A code goes out bit by bit (about 0.5 ms), then the keyboard waits until the
@@ -194,17 +203,44 @@ static inline void cia_wait() {         /* until E: the access ends with the E c
     run(n); cia_settle(); cia_dirty = true; cia_due = now + 1;      /* what follows may change the timers */
     cpu->setClock(cpu->getClock() + ((i64)n << csh));
 }
-enum { CHIP, SLOW, CUST, CIA, ROM, NONE };
+enum { CHIP, SLOW, CUST, CIA, ROM, NONE, FAST, CONF, DRV };
 static inline int kind(u32 a) {
     switch (a >> 19) {
     case 0: case 1: case 2: case 3: return (ovl && a < 0x80000) ? ROM : CHIP;
+    case 4: case 5: case 6: case 7: case 8: case 9: case 10: case 11: case 12: case 13: case 14: case 15:
+    case 16: case 17: case 18: case 19: return fast_at && a - fast_at < fast_size ? FAST : NONE;
     case 0x17: return CIA;
     case 0x18: return SLOW;
     case 0x19: case 0x1A: case 0x1B: return CUST;
+    case 0x1D: return fast_size && !fast_done ? CONF : NONE;
+    case 0x1E: return hd_rom ? DRV : NONE;
     case 0x1F: return ROM;
     } return NONE;
 }
 static inline u16 w(const uint8_t *p) { return (u16)(p[0] << 8 | p[1]); }
+#ifdef A500_KERNEL
+static void hd_new(), hd_say(uint8_t c);
+/* the first 64 bytes say who may touch the rest: in order with the other core */
+static u16 hd_rd(u32 a) {
+    a &= 0x7FFFE;
+    if (a < 0x40000) return a < hd_rom_n ? w(hd_rom + a) : 0;
+    a -= 0x40000; if (a >= hd_page_n) return 0;
+    u16 v = (u16)(hd_page[a] << 8 | hd_page[a + 1]);
+    if (a < 64) __asm__ volatile("dmb ish" ::: "memory");
+    return v;
+}
+static void hd_wr(u32 a, uint8_t v) {
+    a &= 0x7FFFF;
+    if (a == 0x3FFFE) { hd_say(v); return; }
+    if (a < 0x40000 || (a -= 0x40000) >= hd_page_n) return;
+    if (a < 64) __asm__ volatile("dmb ish" ::: "memory");
+    hd_page[a] = v;
+}
+#else
+static void hd_new() {}
+static u16 hd_rd(u32) { return 0; }
+static void hd_wr(u32, uint8_t) {}
+#endif
 static uint8_t cia_rd(u32 a) {
     int r = (a >> 8) & 15; uint8_t v = 0xFF;
     if (!(a & 0x1000)) v = r == 0 ? cia_a_pra() : r == 1 ? 0xFF : r == 2 ? ciaa.ddra : r == 3 ? ciaa.ddrb : ciaa.rd(r);
@@ -217,6 +253,24 @@ static void cia_wr(u32 a, uint8_t v) {
     if (!(a & 0x2000)) { ciab.wr(r, v); if (r == 1) aga_disk_cia_prb(aga, v); }
     cia_irq();
 }
+/* the board before it has its place: 16 bytes, a nibble in each word's top, all
+   but the first inverted. Its size, "memory for the system", 2011 (the number
+   for boards nobody sells) and 1. */
+static u16 conf_rd(u32 a) {
+    static const uint8_t b[16] = { 0, 1, 0x80, 0, 2011 >> 8, 2011 & 0xFF };
+    unsigned r = (a & 0xFFFF) >> 1, i = r >> 1;
+    if (r >= 0x20) return r == 0x20 || r == 0x21 ? 0 : 0xFFFF;      /* $40: no interrupt */
+    uint8_t v = i ? (uint8_t)~b[i] : (uint8_t)(0xE0 | (fast_size >> 20 == 1 ? 5 : fast_size >> 20 == 2 ? 6 : fast_size >> 20 == 4 ? 7 : 0));
+    return (u16)((r & 1 ? v & 15 : v >> 4) << 12 | 0x0FFF);
+}
+static void conf_wr(u32 a, uint8_t v) {
+    switch (a & 0xFFFE) {
+    case 0x4A: fast_lo = v >> 4; break;
+    case 0x48: fast_at = (u32)((v & 0xF0) | fast_lo) << 16; fast_done = true; break;
+    case 0x4C: fast_done = true; break;                             /* "shut up": not wanted */
+    }
+}
+static void conf_reset() { fast_at = 0; fast_lo = 0; fast_done = false; }
 static u16 rd16(u32 a) {
     switch (kind(a)) {
     case CHIP: bus(); return w(chip + (a & (chip_size - 2)));
@@ -224,6 +278,9 @@ static u16 rd16(u32 a) {
     case CUST: bus(); return aga_x_read(aga, a & 0x1FE);
     case CIA:  cia_wait(); return (u16)(((a & 0x2000) ? 0xFF : cia_rd(a | 0x1000)) << 8 | ((a & 0x1000) ? 0xFF : cia_rd(a | 0x2000)));
     case ROM:  return w(rom + (a & 0x7FFFE));
+    case FAST: return w(fast + (a - fast_at));
+    case CONF: bus(); return conf_rd(a);
+    case DRV:  return hd_rd(a);
     } return 0;
 }
 #ifdef X_TRACE
@@ -237,6 +294,9 @@ static void wr16(u32 a, u16 v) {
     case SLOW: bus(); a &= 0x7FFFE; slow[a] = v >> 8; slow[a + 1] = (uint8_t)v; break;
     case CUST: bus(); tr(a, v); aga_x_write(aga, a & 0x1FE, v); break;
     case CIA:  cia_wait(); cia_wr(a, (uint8_t)v); break;
+    case FAST: a -= fast_at; fast[a] = v >> 8; fast[a + 1] = (uint8_t)v; break;
+    case CONF: bus(); conf_wr(a, (uint8_t)(v >> 8)); break;
+    case DRV:  hd_wr(a, (uint8_t)(v >> 8)); hd_wr(a + 1, (uint8_t)v); break;
     }
 }
 u8 Moira::read8(u32 a) const {
@@ -251,6 +311,9 @@ void Moira::write8(u32 a, u8 v) const {
     case SLOW: bus(); slow[a & 0x7FFFF] = v; break;
     case CUST: bus(); tr(a, v); aga_x_write(aga, a & 0x1FE, (u16)(v << 8 | v)); break;
     case CIA:  cia_wait(); cia_wr(a, v); break;
+    case FAST: fast[a - fast_at] = v; break;
+    case CONF: bus(); if (!(a & 1)) conf_wr(a, v); break;
+    case DRV:  hd_wr(a, v); break;
     }
 }
 void Moira::write16(u32 a, u16 v) const { wr16(a, v); }
@@ -267,8 +330,9 @@ void Moira::didResetCPU() {} void Moira::didEnableMMU() {} void Moira::didDisabl
 void Moira::didHaltCPU() { A500_SAY("68000 HALTED pc=%06x\n", getPC0()); }
 void Moira::willExecute(const char *, Instr, Mode, Size, u16) {}
 void Moira::willAccessBus(u32, Size, bool) {}
-/* the RESET instruction: the line goes to the CIAs (so the ROM is at 0 again) and the custom chips */
+/* the RESET instruction: the line goes to the CIAs (so the ROM is at 0 again), the custom chips and the board */
 static void reset_line() {
+    conf_reset(); hd_new();
     ciaa = Cia(); ciab = Cia(); kbd_cia = &ciaa; ciaa.line = 8; ciab.line = 0x2000; ovl = 1;
     edone = now / 5; cia_dirty = true; cia_due = now + 1;
     kbd.sending = kbd.waiting = false; kbd.at = now;
@@ -320,8 +384,10 @@ static inline void cpu_go() {
 static void machine_reset() {
     aga_reset(aga); aga_x_view(aga, &X); aga_set_ecs_forced(aga, 1);
     ciaa = Cia(); ciab = Cia(); kbd_cia = &ciaa; ciaa.line = 8; ciab.line = 0x2000; ovl = 1; half = 0; bus_last = 0;
-    now = edone = cia_due = 0; cia_dirty = true;
+    now = edone = cia_due = 0; cia_dirty = true; conf_reset();
     kbd.sending = kbd.waiting = false; kbd.at = 0; kbd.rd = kbd.wr;
     if (!cpu) cpu = new Moira;
-    cpu->setModel(CPUModel::M68000);
+    /* a WHDLOAD start: the 68010 people put in for the same reason - WHDLoad
+       sees its quit key only on a CPU whose vectors can move (VBR) */
+    cpu->setModel(hd_rom ? CPUModel::M68010 : CPUModel::M68000);
 }

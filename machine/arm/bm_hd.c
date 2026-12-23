@@ -12,6 +12,7 @@
 #include "bm_fat.h"
 #include "bm_sd.h"
 #include "bm_usb.h"
+#include "bm_whd.h"
 #include "bm_fat_usb.h"
 #include <stddef.h>
 #include <string.h>
@@ -148,7 +149,7 @@ static int add_folder(const char *dos, int dosn, const char *vol, int voln,
     memset(u, 0, sizeof *u);
     int bn;
     const char *b = base_of(path, pathn, &bn);
-    if (pathn > 10 && ieqn(path, "amiga/hdd/", 10)) scopy(u->file, path, pathn, sizeof u->file);
+    if (pathn > 13 && (ieqn(path, "amiga/hdd/", 10) || ieqn(path, "amiga/sys/whd", 13))) scopy(u->file, path, pathn, sizeof u->file);
     else {
         memcpy(u->file, "amiga/hdd/", 10);
         scopy(u->file + 10, b, bn, (int)sizeof u->file - 10);
@@ -296,7 +297,13 @@ uint32_t bm_hd_map(uint32_t map_base, uint32_t off)
     turn ^= 1;
     if (mine[turn] && ((volatile struct bmhd_shared *)mine[turn])->state == BMHD_BUSY) mine[turn] = NULL;
     int fresh = !mine[turn];
+#ifdef A500_MODE
+    /* here the Amiga may start again on core 3: nothing is allocated then */
+    static uint8_t own[2][(sizeof(struct bmhd_shared) + 4095u) & ~4095u] __attribute__((aligned(4096)));
+    void *mem = own[turn];
+#else
     void *mem = fresh ? tlsf_malloc_aligned(tlsf, size, 4096) : mine[turn];
+#endif
     if (!mem) { kprintf("[BM-HD] no memory for the page\n"); return 0; }
     uintptr_t phys = mmu_virt2phys((uintptr_t)mem);
     if (phys == (uintptr_t)-1) return 0;
@@ -305,7 +312,9 @@ uint32_t bm_hd_map(uint32_t map_base, uint32_t off)
         mmu_map(phys, (uintptr_t)mem, size, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_UNCACHED, 0);
         mine[turn] = mem;
     }
+#ifndef A500_MODE
     mmu_map(phys, map_base + off, size, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_UNCACHED, 0);
+#endif
     __asm__ volatile("dsb ish; isb" ::: "memory");
     volatile struct bmhd_shared *s = mem;
     memset((void *)mem, 0, size);
@@ -319,6 +328,7 @@ uint32_t bm_hd_map(uint32_t map_base, uint32_t off)
     bm_cd_attach(&s->cd);                /* v1.42 */
     {   extern volatile int bm_cd_auto;    /* v1.47: the driver mounts CD0 itself */
         s->reserved[0] = bm_cd_auto ? BMHD_OPT_CD0 : 0u; }
+#ifndef A500_MODE
     bm_anet_attach(&s->net);             /* v1.43 */
     {   /* RTG: the card memory Emu68 set aside (vc4-mem), for uaegfx.card */
         extern uintptr_t vid_base;
@@ -335,12 +345,23 @@ uint32_t bm_hd_map(uint32_t map_base, uint32_t off)
             s->rtg.magic = BMHD_RTG_MAGIC;
         }
     }
+#endif
     __asm__ volatile("dmb ish" ::: "memory");
     s->magic = BMHD_MAGIC;
     __atomic_store_n(&page, s, __ATOMIC_RELEASE);
     kprintf("[BM-HD] page at 68k %08x, %d unit(s)\n", map_base + off, nunits);
     return map_base + off;
 }
+
+#ifdef A500_MODE
+/* F12 WHDLOAD on the A500 (machine/a500): its 68000 sees the page at $F40000 */
+volatile uint8_t *bm_hd_a500_page(uint32_t *size)
+{
+    *size = sizeof(struct bmhd_shared);
+    if (!bm_whd_active || !nunits || !bm_hd_map(0xF00000u, 0x40000u)) return NULL;
+    return (volatile uint8_t *)page;
+}
+#endif
 
 /* ---- v1.57: the USB stick, USB0: ------------------------------------------
    Served like a folder drive (unit USBI here) whose root is the stick's
@@ -795,6 +816,8 @@ static int fs_split(int un, uint32_t parent, const char *name, char *dir, char *
     return leaf[0] ? 0 : -210;
 }
 
+extern void frf_vcia_guest_soft_reset_request(void) __attribute__((weak));
+static int whd_quit;      /* F12 WHDLOAD: the game has ended (bm_hd_service) */
 static int32_t fs_create(int un, uint32_t parent, const char *name, int keep, int isdir,
                          volatile struct bmhd_fsinfo *fi)
 {
@@ -806,6 +829,7 @@ static int32_t fs_create(int un, uint32_t parent, const char *name, int keep, in
     if (pl + 1 + (int)strlen(leaf) >= OBJ_PATH) return -210;
     path[pl] = '/';
     scopy(path + pl + 1, leaf, (int)strlen(leaf), (int)sizeof path - pl - 1);
+    if (bm_whd_active && !un && ieqn(leaf, WHD_QUIT, 100)) whd_quit = 1;
     bm_file_t f;
     wkey = 0;
     if (bm_fat_find(path, &f) == 0) {               /* it is there already */
@@ -959,7 +983,24 @@ void bm_hd_service(void)
     usbd_poll();                                 /* v1.57: USB0: mount, eject, a stick pulled */
     {   uint32_t o = bm_cd_auto ? BMHD_OPT_CD0 : 0u;   /* v1.47: a menu change, for the next Amiga start */
         if (s->reserved[0] != o) s->reserved[0] = o; }
-    if (s->state != BMHD_REQ) { bm_cd_poll(); return; }   /* v1.42: a disc change, between requests */
+    if (s->state != BMHD_REQ) {
+        if (whd_quit) {                          /* the last writes are done for a second: the Amiga alone starts
+                                                    again, without the game's drives - to the Kickstart's hand */
+            uint64_t t, f;
+            __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
+            __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+            if (t - bm_hd_last_req > f) {
+                kprintf("[WHD] the game has ended - Amiga reset\n");
+                whd_quit = 0; bm_whd_active = 0; nunits = 0;
+#ifdef A500_MODE
+                { extern void bm_cfg_own_rom(void); bm_cfg_own_rom(); }
+#endif
+                if (frf_vcia_guest_soft_reset_request) frf_vcia_guest_soft_reset_request();
+            }
+        }
+        bm_cd_poll();                            /* v1.42: a disc change, between requests */
+        return;
+    }
     __asm__ volatile("dmb ish" ::: "memory");
     s->state = BMHD_BUSY;
     __asm__ volatile("mrs %0, cntvct_el0" : "=r"(bm_hd_last_req));

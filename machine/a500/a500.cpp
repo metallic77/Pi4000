@@ -53,6 +53,7 @@ int main(int c, char **v) {
     if (getenv("X_ECS")) aga_x_ecs = 1;
     if (getenv("X_CHIP1M")) { aga_x_ecs = 1; chip_size = 0x100000; }
     if (getenv("X_SPEED")) cpu_clock(atoi(getenv("X_SPEED")));      /* 0-3: 7, 14, 28, 56 MHz */
+    if (getenv("X_FAST")) fast_size = (u32)atoi(getenv("X_FAST")) << 20;   /* MB: 1, 2, 4, 8 */
     aga = aga_create(chip, chip_size, &cfg);
     aga_hooks_t h; memset(&h, 0, sizeof h); h.ext_read = ext_read; h.disk_index = disk_index;
     aga_set_hooks(aga, &h); machine_reset();
@@ -88,6 +89,11 @@ int main(int c, char **v) {
             if (dbg && fr % 50 == 0) fprintf(stderr, "f%d pc=%06x sr=%04x dmacon=%04x intena=%04x waits=%llu\n", fr, cpu->getPC0(), cpu->getSR(), aga_peek_dmacon(aga), aga_peek_reg(aga, 0x9A), (unsigned long long)cpu_waits);
             while (k < c && atoi(v[k]) <= fr) { shot(v[4], fr); k++; }
         }
+    }
+    if (getenv("X_MEM")) {               /* what AmigaOS found: ExecBase's memory list */
+        auto rl = [](u32 a) -> u32 { const uint8_t *p = a < chip_size ? chip + a : a >= 0xC00000 && a < 0xC80000 ? slow + (a - 0xC00000) : fast_at && a - fast_at < fast_size ? fast + (a - fast_at) : chip; return (u32)w(p) << 16 | w(p + 2); };
+        for (u32 n = rl(rl(4) + 322), k = 0; k < 9 && rl(n); n = rl(n), k++)
+            printf("%06x-%06x attr %04x pri %d free %u\n", rl(n + 20), rl(n + 24), rl(n + 12) & 0xFFFF, (int8_t)(rl(n + 8) >> 16), rl(n + 28));
     }
     aga_x_render_drain(aga); stop = true; if (drawer.joinable()) drawer.join();
     if (hashf) fclose(hashf);

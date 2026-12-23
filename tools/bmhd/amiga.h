@@ -358,6 +358,10 @@ static inline APTR FindConfigDev(struct Library *eb, APTR old, LONG manuf, LONG 
 }
 
 /* Emu68 prints whatever is written to 0xdeadbeef into its log */
+#ifdef BMHD_A500      /* the A500's 68000 (machine/a500): its own place for that */
+static inline void dbg_char(char c) { *(volatile char *)0xF3FFFE = c; }
+#else
 static inline void dbg_char(char c) { *(volatile char *)0xdeadbeef = c; }
+#endif
 
 #endif

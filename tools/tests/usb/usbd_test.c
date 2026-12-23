@@ -24,6 +24,7 @@ int ufat_write_at(bm_file_t *f, uint64_t off, const void *data, uint32_t len);
 /* ---- the stick (what bm_xhci.c gives on the Pi) --------------------------- */
 volatile struct bm_usb_stick bm_usb;
 volatile int bm_usb_host = 1;
+int bm_whd_active;                              /* F12 WHDLOAD: not used here */
 static FILE *stick; static int stick_fail, allow_write, nreads;
 int bm_usb_io(uint32_t lba, uint32_t n, void *buf, int wr)
 {

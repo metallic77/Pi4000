@@ -600,7 +600,7 @@ if(AGA_PISTORM)
     if(A500_MODE)
         set(A500 ${AGA_PISTORM}/a500)
         file(GLOB A500_MOIRA ${A500}/moira/Moira/*/*.cpp)
-        list(APPEND A500_MOIRA ${A500}/moira/Moira/Moira.cpp ${A500}/moira/Moira/MoiraCore68000.cpp ${A500}/moira/Moira/MoiraDebugger.cpp)
+        list(APPEND A500_MOIRA ${A500}/moira/Moira/Moira.cpp ${A500}/moira/Moira/MoiraCore68000.cpp ${A500}/moira/Moira/MoiraCore68010.cpp ${A500}/moira/Moira/MoiraDebugger.cpp)
         target_sources(Emu68.elf PRIVATE ${A500}/a500_kernel.cpp ${A500}/a500_nolib.c ${A500_MOIRA})
         target_compile_definitions(Emu68.elf PRIVATE A500_MODE=1)
         set(A500_CXX -w -std=c++20 -fno-freestanding -fexceptions -frtti -fno-threadsafe-statics -fno-stack-protector
@@ -628,6 +628,8 @@ if(AGA_PISTORM)
             ${AGA_PISTORM}/arm/bm_shot.c
             ${AGA_PISTORM}/arm/bm_bt.c
             ${AGA_PISTORM}/arm/bm_led.c
+            ${AGA_PISTORM}/arm/bm_lha.c
+            ${AGA_PISTORM}/arm/bm_whd.c
             ${AGA_PISTORM}/arm/bm_fat_usb.c
         )
         set_source_files_properties(
@@ -642,6 +644,8 @@ if(AGA_PISTORM)
             ${AGA_PISTORM}/arm/bm_shot.c
             ${AGA_PISTORM}/arm/bm_bt.c
             ${AGA_PISTORM}/arm/bm_led.c
+            ${AGA_PISTORM}/arm/bm_lha.c
+            ${AGA_PISTORM}/arm/bm_whd.c
             ${AGA_PISTORM}/arm/bm_fat_usb.c
             PROPERTIES COMPILE_FLAGS "-Wno-unused-parameter -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0")
         # Pi4000: the Pi 4 / Pi 400 has no DWC2 USB stack - its own xHCI (VL805)

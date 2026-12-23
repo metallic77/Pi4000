@@ -753,6 +753,54 @@ static void frf_kbd_watchdog(void) {
     }
 }
 
+/* 2W_Amiga: the keyboard's lights show H. DISK, F. DISK and POWER (bm_led.c).
+   One SET_REPORT at a time and at most ten a second; a keyboard that refuses
+   five in a row is left alone until it is plugged in again. */
+extern int bm_led_keyboard(void) __attribute__((weak));
+static uint8_t frf_led_buf[64] __attribute__((aligned(64)));
+static uint32_t frf_led_mount,frf_led_time;
+static int frf_led_shown=-1;
+static uint8_t frf_led_pending,frf_led_fails,frf_led_said;
+void tuh_hid_set_report_complete_cb(uint8_t addr,uint8_t idx,uint8_t id,uint8_t type,uint16_t len)
+{
+    (void)id;
+    if(type!=HID_REPORT_TYPE_OUTPUT || frf_led_mount!=(((uint32_t)addr<<16)|idx))return;
+    frf_led_pending=0;
+    if(len){
+        frf_led_fails=0;
+        if(!frf_led_said){frf_led_said=1;kprintf("[LED] keyboard: H.DISK, F.DISK, POWER on Num, Caps, Scroll Lock\n");}
+    } else {
+        frf_led_shown=-1;
+        if(++frf_led_fails==5u)kprintf("[LED] the keyboard does not take its lights - left alone\n");
+    }
+}
+static void frf_kbd_leds(void)
+{
+    const uint32_t mount=frf_r23_keyboard_last_mount;
+    const uint32_t now=tusb_time_millis_api();
+    if(mount!=frf_led_mount){            /* a new keyboard: half a second to settle */
+        frf_led_mount=mount;frf_led_time=now+400u;
+        frf_led_shown=-1;frf_led_pending=frf_led_fails=frf_led_said=0;
+    }
+    if(!mount || !bm_led_keyboard || frf_led_fails>=5u)return;
+    if((int32_t)(now-frf_led_time)<100)return;
+    if(frf_led_pending){                 /* no answer in 2 s: counts as refused */
+        if((int32_t)(now-frf_led_time)<2000)return;
+        frf_led_pending=0;frf_led_shown=-1;
+        if(++frf_led_fails>=5u)return;
+    }
+    const int want=bm_led_keyboard();
+    if(want<0)return;
+    /* sent again every 2 s even when nothing changed: a wireless keyboard
+       that saves power puts its lights out by itself after a few seconds */
+    if(want==frf_led_shown && (int32_t)(now-frf_led_time)<2000)return;
+    frf_led_time=now;
+    frf_led_buf[0]=(uint8_t)want;
+    if(tuh_hid_set_report((uint8_t)(mount>>16),(uint8_t)mount,0u,HID_REPORT_TYPE_OUTPUT,frf_led_buf,1u)){
+        frf_led_shown=want;frf_led_pending=1;
+    }
+}
+
 void frf_tinyusb_host_main(void)
 {
     /* Dump actual Synopsys ID and GHWCFG2 before changing the core. */
@@ -867,6 +915,7 @@ void frf_tinyusb_host_main(void)
 
         frf_hid_watch_retry(); /* R38: recover ALL idle HID IN endpoints */
         frf_kbd_watchdog();    /* Pi4000: a keyboard that went silent */
+        frf_kbd_leds();        /* 2W_Amiga: H. DISK, F. DISK, POWER */
         /* USPi USBGamePadDeviceGetReport fallback, only when the exact
            receiver has not produced interrupt-IN packets recently. */
         const uint32_t ctl_now=tusb_time_millis_api();

@@ -7,6 +7,7 @@
  */
 #include "bm_cfg.h"
 #include "bm_sd.h"
+#include "bm_whd.h"
 #include "bm_fat.h"
 #include <stddef.h>
 #include <string.h>
@@ -68,6 +69,7 @@ typedef struct {
     int kick;             /* -1 auto, -2 AROS, -3 built-in, >= 0 rom index */
     int ecs, ntsc, chip_kb, z3_mb;
     int speed;            /* 2W_Amiga, the A500: 68000 at 7 MHz << speed */
+    int fast_mb;          /* the A500: Zorro II fast RAM, 0, 1, 2, 4 or 8 MB */
 } msys_t;
 
 static cfg_t  cfgs[CFG_MAX];
@@ -507,7 +509,7 @@ static void sys_from_text(msys_t *s, const char *t)
     s->chip_kb = kb <= 512 ? 512 : kb <= 1024 ? 1024 : 2048;
     int z3 = kv_int(t, "z3mem_size", 0);
     int fast = kv_int(t, "fastmem_size", 0) + kv_int(t, "a3000mem_size", 0) + kv_int(t, "mbresmem_size", 0);
-    s->speed = 0;
+    s->speed = s->fast_mb = 0;
     if (is_a500(t)) {
         z3 = 128;                                    /* this kernel's own board, the A500 has none */
         s->chip_kb = chip >= 2 ? 1024 : 512;
@@ -515,6 +517,8 @@ static void sys_from_text(msys_t *s, const char *t)
         s->ecs = ieq(v, "ecs") || s->chip_kb > 512;  /* 1 MB needs the ECS Agnus */
         int m = kv_int(t, "cpu_multiplier", 2);      /* as WinUAE: 2 = 7 MHz */
         s->speed = m >= 16 ? 3 : m >= 8 ? 2 : m >= 4 ? 1 : 0;
+        int f = kv_int(t, "fastmem_size", 0);        /* MB, as WinUAE */
+        s->fast_mb = f >= 8 ? 8 : f >= 4 ? 4 : f >= 2 ? 2 : f == 1;
     }
     if (!z3 && fast) z3 = fast;                      /* Z2/Mainboard RAM -> Z3 */
     s->z3_mb = z3 <= 0 ? 0 : z3 <= 16 ? 16 : z3 <= 32 ? 32 : z3 <= 64 ? 64 : z3 <= 128 ? 128 : z3 <= 256 ? 256 : 512;
@@ -534,6 +538,8 @@ static void sys_to_text(const msys_t *s, cfg_t *c)
         kv_set(c->text, &c->len, CFG_CAP, "chipmem_size", s->chip_kb > 512 ? "2" : "1");
         itoa_s(b, 2 << s->speed);
         kv_set(c->text, &c->len, CFG_CAP, "cpu_multiplier", b);
+        itoa_s(b, s->fast_mb);
+        kv_set(c->text, &c->len, CFG_CAP, "fastmem_size", b);
         return;
     }
     char cur[16];
@@ -568,6 +574,7 @@ void bm_cfg_display_get(int v[BMD_N], int valid[BMD_N])
 
 static uint8_t *rom_buf;
 
+static uint8_t *rom_image(int k, uint32_t *size);
 static int load_rom(int k)
 {
     if (k == -2) {
@@ -593,33 +600,67 @@ static int load_rom(int k)
         k = aros_idx;
     }
     if (k < 0 || k >= nrom) return -1;
-    char p[96];
-    path2(p, sizeof p, "amiga/rom/", roms[k].file);
     uint32_t sz = 0;
-    rom_buf = load_file(p, &sz);
+    rom_buf = rom_image(k, &sz);
     if (!rom_buf) return -1;
-    if (roms[k].enc) {                            /* v1.39: Amiga Forever - decoded here, in memory only */
-        uint32_t rs = romkey_rom_size(sz);
-        if (!rs || !rom_key_len || !romkey_is_encrypted(rom_buf, sz)) {
-            kprintf("[BM-CFG] %s is an encrypted Amiga Forever ROM: copy rom.key from Amiga Forever into amiga/rom\n", roms[k].file);
-            bm_free(rom_buf); rom_buf = NULL;
-            return -1;
-        }
-        for (uint32_t i = 0; i < rs; i++) rom_buf[i] = rom_buf[i + ROMKEY_MAGIC_LEN];
-        romkey_decode(rom_buf, rs, 0, rom_key, rom_key_len);
-        if (!romkey_looks_like_kick(rom_buf)) {
-            kprintf("[BM-CFG] %s: decoded with rom.key, but it is no Kickstart - the key does not fit\n", roms[k].file);
-            bm_free(rom_buf); rom_buf = NULL;
-            return -1;
-        }
-        kprintf("[BM-CFG] %s: Amiga Forever ROM decoded with rom.key\n", roms[k].file);
-        sz = rs;
-    }
     bm_boot_rom = rom_buf;
     bm_boot_rom_size = sz;
     scopy(boot_rom_desc, roms[k].file, sizeof boot_rom_desc);
     return 0;
 }
+
+/* one file of amiga/rom, an Amiga Forever ROM decoded; NULL = not usable */
+static uint8_t *rom_image(int k, uint32_t *size)
+{
+    char p[96];
+    path2(p, sizeof p, "amiga/rom/", roms[k].file);
+    uint32_t sz = 0;
+    uint8_t *b = load_file(p, &sz);
+    if (!b) return NULL;
+    if (roms[k].enc) {                            /* v1.39: Amiga Forever - decoded here, in memory only */
+        uint32_t rs = romkey_rom_size(sz);
+        if (!rs || !rom_key_len || !romkey_is_encrypted(b, sz)) {
+            kprintf("[BM-CFG] %s is an encrypted Amiga Forever ROM: copy rom.key from Amiga Forever into amiga/rom\n", roms[k].file);
+            bm_free(b); 
+            return NULL;
+        }
+        for (uint32_t i = 0; i < rs; i++) b[i] = b[i + ROMKEY_MAGIC_LEN];
+        romkey_decode(b, rs, 0, rom_key, rom_key_len);
+        if (!romkey_looks_like_kick(b)) {
+            kprintf("[BM-CFG] %s: decoded with rom.key, but it is no Kickstart - the key does not fit\n", roms[k].file);
+            bm_free(b); 
+            return NULL;
+        }
+        kprintf("[BM-CFG] %s: Amiga Forever ROM decoded with rom.key\n", roms[k].file);
+        sz = rs;
+    }
+    *size = sz;
+    return b;
+}
+/* for bm_whd.c */
+int  bm_cfg_rom_n(void) { return nrom; }
+void bm_cfg_rom_ver(int i, int *ver, int *rev) { *ver = roms[i].aros ? 0 : roms[i].ver; *rev = roms[i].rev; }
+uint8_t *bm_cfg_rom_image(int i, uint32_t *size) { return rom_image(i, size); }
+void bm_cfg_rom_free(uint8_t *p) { bm_free(p); }
+#ifdef A500_MODE
+/* core 2, a WHDLOAD game has ended: the A500 goes on with its own Kickstart */
+static int whd_own;
+void bm_cfg_own_rom(void)
+{
+    extern void a500_rom_set(const uint8_t *image);
+    uint32_t n = 0;
+    uint8_t *b = whd_own >= 0 ? rom_image(whd_own, &n) : NULL, *r;
+    if (!b) return;
+    if (n == 262144u && (r = bm_alloc(524288u))) {
+        memcpy(r, b, n); memcpy(r + n, b, n);
+        bm_free(b);
+        b = r; n = 524288u;
+    }
+    if (n != 524288u) { bm_free(b); return; }
+    whd_own = -1;
+    a500_rom_set(b);
+}
+#endif
 
 /* HDMI refresh follows the video standard: PAL 50 Hz, NTSC 60 Hz. The Pi
    firmware sets the mode from config.txt (boot partition) before the kernel
@@ -870,6 +911,8 @@ static void card_load(void)
         if (bm_fat_find("amiga/iso", &d) && !bm_fat_find("amiga", &d) && d.is_dir &&
             !bm_fat_create("amiga", "iso", 1, &d))
             kprintf("[BM-CFG] amiga/iso angelegt\n");
+        if (bm_fat_find(WHD_DIR, &d) && !bm_fat_find("amiga", &d) && d.is_dir)
+            bm_fat_create("amiga", "whdload", 1, &d);       /* F12 WHDLOAD: the .lha files */
     }
     { extern void bm_rtc_boot(void); bm_rtc_boot(); }   /* the Amiga's clock goes on */
     uint32_t n = 0;
@@ -941,6 +984,8 @@ static void card_load(void)
             kv_get(ini_text, "led_power_dim", c, sizeof c);
             bm_led_power_dim = !(ieq(c, "off") || ieq(c, "aus") || ieq(c, "0") || ieq(c, "no"));
         }
+        kv_get(ini_text, "kb_leds", c, sizeof c);     /* the keyboard's lights as the Amiga's (bm_led.c) */
+        { extern volatile int bm_kb_leds; bm_kb_leds = !(ieq(c, "off") || ieq(c, "aus") || ieq(c, "0") || ieq(c, "no")); }
         kv_get(ini_text, "gpiojoy", c, sizeof c);     /* v1.57: Atari joysticks on GPIO (bm_gpio_joy.c, PR #33) */
         {
             int v = (c[0] == '1' || c[0] == '2') && !c[1] ? c[0] - '0' : 0;
@@ -997,6 +1042,31 @@ static void card_load(void)
     }
     if (aros_pair_ext >= 0 && (aros_idx < 0 || roms[aros_idx].size != 524288u)) aros_pair_ext = -1;
     kprintf("[BM-CFG] %d ROM(s) on the card\n", nrom);
+}
+
+void bm_adf_flush_all(void);
+/* The A500's 68000: not the Kickstarts of the A1200, A3000 and A4000. From 3.1.4
+   on the number does not tell: only when it is the one chosen */
+static int whd_kick_cpu(int i, int own)
+{
+#ifdef A500_MODE
+    int v = roms[i].ver;
+    return v < 39 || (v == 40 && roms[i].rev == 63) || (v > 40 && i == own);
+#else
+    (void)i; (void)own;
+    return 1;
+#endif
+}
+/* the Kickstart a WHDLoad start runs on: the machine's own if it is 2.0 or newer,
+   else the newest on the card; -1 = none */
+static int whd_own = -1;
+static int whd_kick(int own)
+{
+    if (own >= 0 && whd_kick_cpu(own, own) && !roms[own].aros && roms[own].ver >= 37) return own;
+    int best = -1;
+    for (int i = 0; i < nrom; i++)
+        if (!roms[i].aros && roms[i].ver >= 37 && roms[i].ver <= 47 && roms[i].size == 524288u && whd_kick_cpu(i, own) && (best < 0 || roms[i].ver > roms[best].ver)) best = i;
+    return best;
 }
 
 void bm_cfg_boot(void)
@@ -1056,6 +1126,7 @@ void bm_cfg_boot(void)
     if (msys.chip_kb > 1024 || !msys.ecs)            /* whatever the file says */
         bm_boot_chip_bytes = msys.ecs ? 1024u << 10 : 512u << 10;
     bm_boot_ecs = 1;                                 /* never the AGA ones */
+    { extern int a500_fast_mb; a500_fast_mb = msys.fast_mb; }
     a500_speed_apply();
 #else
     bm_boot_ecs = msys.ecs;
@@ -1067,6 +1138,13 @@ void bm_cfg_boot(void)
 
     frf_boot_progress(15);
     int eff = kick_effective(msys.kick, cfgs[cur_cfg].text);
+    if (sd_ok && bm_whd_take()) {                    /* F12 WHDLOAD: this start is for a game */
+#ifndef A500_MODE                                    /* the A500 keeps the memory it is set to */
+        if (msys.chip_kb < 2048) bm_boot_chip_bytes = 2048u << 10;
+#endif
+        int k = whd_kick(eff);
+        if (k >= 0 && k != eff) { whd_own = eff; eff = k; }
+    }
     {   /* v1.33: why this Kickstart - the setting, the choice, the ROMs seen */
         char kv[96];
         kv_get(cfgs[cur_cfg].text, "kickstart_rom_file", kv, sizeof kv);
@@ -1086,12 +1164,13 @@ void bm_cfg_boot(void)
 
 /* ---- floppies --------------------------------------------------------- */
 
-#define FLP_MAX 256
-typedef struct { char name[64]; uint8_t dir; } flp_ent_t;
+#define FLP_MAX 1024
+typedef struct { char name[96]; uint8_t dir; } flp_ent_t;
 static flp_ent_t *flp;
 static int    nflp;
 static char   flp_dir[160] = "amiga/adf";
 static int    flp_hdf;                      /* browsing amiga/hdf (DH0/DH1) */
+static int    flp_whd;                      /* browsing amiga/whdload */
 static uint8_t *flp_buf;                    /* one image, 1.76 MB */
 static char   drv_path[4][160];             /* what is in DF0..DF3, for the .uae */
 
@@ -1119,6 +1198,9 @@ static int flp_cb(const bm_file_t *f, void *v)
     if (!f->is_dir && flp_hdf) {
         int l = (int)strlen(f->name);
         if (l < 5 || !ieq(f->name + l - 4, ".hdf") || f->size < 64u * 512u) return 0;
+    } else if (!f->is_dir && flp_whd) {
+        int l = (int)strlen(f->name);
+        if (l < 5 || (!ieq(f->name + l - 4, ".lha") && !ieq(f->name + l - 4, ".lzh"))) return 0;
     } else if (!f->is_dir && (!is_adf(f->name) || (!adf_dd_size(f->size) && f->size != 1802240u))) return 0;
     scopy(flp[nflp].name, f->name, sizeof flp[0].name);
     flp[nflp].dir = f->is_dir;
@@ -1159,12 +1241,34 @@ const char *bm_flp_name(int i) { return i >= 0 && i < nflp ? flp[i].name : ""; }
 int  bm_flp_is_dir(int i) { return i >= 0 && i < nflp && flp[i].dir == 1; }
 int  bm_flp_is_vol(int i) { return i >= 0 && i < nflp && flp[i].dir == 2; }
 const char *bm_flp_dir(void) { return flp_dir + 6; }        /* without "amiga/" */
-int  bm_flp_at_root(void) { return ieq(flp_dir, flp_hdf ? "amiga/hdf" : "amiga/adf"); }
-void bm_flp_root(int hdf)
+int  bm_flp_at_root(void) { return ieq(flp_dir, flp_whd ? WHD_DIR : flp_hdf ? "amiga/hdf" : "amiga/adf"); }
+void bm_flp_root(int what)                  /* 0 floppies, 1 amiga/hdf, 2 amiga/whdload */
 {
-    if (!!hdf == flp_hdf) return;
-    flp_hdf = !!hdf;
-    scopy(flp_dir, flp_hdf ? "amiga/hdf" : "amiga/adf", sizeof flp_dir);
+    static char was[160] = WHD_DIR;         /* the WHDLOAD tab and the drives keep their folders */
+    if ((what == 1) == flp_hdf && (what == 2) == flp_whd) return;
+    char old[160];
+    scopy(old, flp_dir, sizeof old);
+    if ((what == 2) != flp_whd) { scopy(flp_dir, was, sizeof flp_dir); scopy(was, old, sizeof was); }
+    else scopy(flp_dir, what == 1 ? "amiga/hdf" : "amiga/adf", sizeof flp_dir);
+    flp_hdf = what == 1;
+    flp_whd = what == 2;
+}
+/* F12 WHDLOAD, Enter: restarts with the game. Returns only when it cannot:
+   -1 card, -6 no WHDLoad, -7 no Kickstart 2.0 or newer (the A500: for a 68000) */
+int bm_flp_whd_start(int i)
+{
+    if (!sd_ok || i < 0 || i >= nflp || flp[i].dir) return -1;
+    if (whd_kick(-1) < 0) return -7;
+    char p[256];
+    scopy(p, flp_dir, sizeof p);
+    sappend(p, "/", sizeof p);
+    sappend(p, flp[i].name, sizeof p);
+    if (strlen(p) > 158) return -1;
+    bm_adf_flush_all();
+    int rc = bm_whd_request(p);
+    if (rc) return rc;
+    bm_osd_restart();
+    return 0;
 }
 
 /* ---- hard disk images in the .uae (DH0/DH1) ----------------------------- */
@@ -1845,7 +1949,7 @@ void bm_cfg_boot_late(void)
     }
     {   /* hard disk images: noted now, handed to the Amiga by bmhd.device */
         extern void bm_hd_boot(const char *uae_text);
-        bm_hd_boot(cfgs[cur_cfg].text);
+        bm_hd_boot(bm_whd_active ? bm_whd_prepare() : cfgs[cur_cfg].text);
     }
     frf_boot_progress(39);
 }
@@ -1873,7 +1977,8 @@ int  bm_osd_needs_restart(void)
 {
     return sel_cfg != cur_cfg || hd_changed || nfloppy != nfloppy_boot || hdmi_native != hdmi_native_boot ||
            msys.kick != msys_boot.kick || msys.ecs != msys_boot.ecs ||
-           msys.ntsc != msys_boot.ntsc || msys.chip_kb != msys_boot.chip_kb || msys.z3_mb != msys_boot.z3_mb;
+           msys.ntsc != msys_boot.ntsc || msys.chip_kb != msys_boot.chip_kb || msys.z3_mb != msys_boot.z3_mb ||
+           msys.fast_mb != msys_boot.fast_mb;
 }
 void bm_osd_model_set(int i)
 {
@@ -1961,6 +2066,12 @@ void bm_osd_chip_step(int dir)
     int i = msys.chip_kb == 512 ? 0 : msys.chip_kb == 1024 ? 1 : 2;
     i += dir;
     msys.chip_kb = v[i < 0 ? 0 : i > 2 ? 2 : i];
+}
+int  bm_osd_fast_mb(void) { return msys.fast_mb; }
+void bm_osd_fast_step(int dir)             /* the A500: 0, 1, 2, 4, 8 MB */
+{
+    int f = msys.fast_mb;
+    msys.fast_mb = dir > 0 ? (f >= 4 ? 8 : f ? f * 2 : 1) : f / 2;
 }
 int  bm_osd_z3_mb(void) { return msys.z3_mb; }
 void bm_osd_z3_step(int dir)

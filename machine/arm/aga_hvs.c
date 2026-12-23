@@ -2745,7 +2745,11 @@ static void osd_value_text(int item, char *buf)
     }
     case OI_CHIPRAM: v = bm_osd_chip_kb(); s = v == 512 ? "512 KB" : v == 1024 ? "1 MB" : "2 MB"; break;
     case OI_FASTRAM: {
-        if (bm_osd_a500()) { s = "512 KB Slow"; break; }
+        if (bm_osd_a500()) {         /* beside the 512 KB of slow RAM it always has */
+            v = bm_osd_fast_mb();
+            s = v == 8 ? "8 MB" : v == 4 ? "4 MB" : v == 2 ? "2 MB" : v ? "1 MB" : osd_en() ? "None" : "Keins";
+            break;
+        }
         /* Pi4000: what AmigaOS has, like the Workbench title - free and
            total of every memory that is not Chip RAM, in bytes */
         uint32_t fr, tot;
@@ -3147,7 +3151,8 @@ static void osd_change(int item, int dir)
     case OI_CHIPSET: bm_osd_ecs_set(!bm_osd_ecs()); return;
     case OI_VIDEO:   bm_osd_ntsc_set(!bm_osd_ntsc()); return;
     case OI_CHIPRAM: bm_osd_chip_step(dir); return;
-    case OI_FASTRAM: case OI_EMURAM: return;    /* Pi4000: only shown - always the most */
+    case OI_FASTRAM: if (bm_osd_a500()) bm_osd_fast_step(dir); return;
+    case OI_EMURAM: return;    /* Pi4000: only shown - always the most */
     case OI_LANG:    bm_osd_lang_set(!bm_osd_lang_en()); return;
     case OI_AUDIO_OUT: {   /* v1.22: HDMI, Klinke, USB - USB only with a USB sound device there */
         extern int bm_osd_audio_out(void);
@@ -3352,9 +3357,11 @@ static int toast_on(void)
    amiga/hdf is written into the .uae and the Pi restarts with it. */
 static int flp_drive, flp_row, flp_msg;
 enum { FLP_NEW = -4, FLP_EJECT = -3, FLP_UP = -2 };
-/* tabs: DF0 .. DFn-1 (the drives connected this start), then RESET */
+/* tabs: DF0 .. DFn-1 (the drives connected this start), then RESET and WHDLOAD */
 #define FT_RESET (bm_osd_nfloppy_boot())
-#define FT_N     (FT_RESET + 1)
+#define FT_WHD   (FT_RESET + 1)
+#define FT_N     (FT_RESET + 2)
+extern int bm_flp_whd_start(int i);
 #define FT_DH0   0
 static int flp_is_dh(void) { return 0; }      /* hard drives: F11 -> LAUFWERKE */
 static const char *flp_in(void)               /* what is in the selected drive */
@@ -3366,20 +3373,23 @@ static const char *flp_in(void)               /* what is in the selected drive *
 static int flp_n(void)
 {
     if (flp_drive == FT_RESET) return 1;
+    if (flp_drive == FT_WHD) { int n = (bm_flp_at_root() ? 0 : 1) + bm_flp_count(); return n ? n : 1; }
     return 2 + (bm_flp_at_root() ? 0 : 1) + bm_flp_count();
 }
 static int flp_entry(int r)                      /* FLP_EJECT, FLP_UP or list index */
 {
-    if (r == 0) return FLP_EJECT;
-    if (r == 1) return FLP_NEW;
-    r -= 2;
+    if (flp_drive != FT_WHD) {
+        if (r == 0) return FLP_EJECT;
+        if (r == 1) return FLP_NEW;
+        r -= 2;
+    }
     if (!bm_flp_at_root()) { if (r == 0) return FLP_UP; r--; }
     return r;
 }
 static void flp_open(void)
 {
     flp_row = 0;
-    bm_flp_root(flp_is_dh());
+    bm_flp_root(flp_drive == FT_WHD ? 2 : flp_is_dh());
     flp_msg = bm_flp_list() < 0 ? -20 : 0;
     /* like BMCA: start on the disk that is in the drive */
     const char *in = flp_in();
@@ -3405,9 +3415,8 @@ static void flp_enter(void)
     int e = flp_entry(flp_row);
     if (e == FLP_EJECT) {
         if (aga_disk_drive_dirty(flp_drive)) { flp_msg = -2; return; }
-        bm_flp_eject(flp_drive);
-        osd_set_open(0);
-        toast(df[flp_drive], osd_en() ? "ejected" : "ausgeworfen");
+        bm_flp_eject(flp_drive);                 /* 2W_Amiga: the window stays, for the next disk */
+        flp_msg = 2;
         return;
     }
     if (e == FLP_UP) { bm_flp_up(); flp_row = 0; flp_msg = 0; return; }
@@ -3420,6 +3429,10 @@ static void flp_enter(void)
         return;
     }
     if (bm_flp_is_dir(e)) { flp_msg = bm_flp_open(e) < 0 ? -20 : 0; flp_row = 0; return; }
+    if (flp_drive == FT_WHD) {                   /* restarts with the game, or says why not */
+        if (e < bm_flp_count()) flp_msg = bm_flp_whd_start(e);
+        return;
+    }
     int rc = bm_flp_insert(e, flp_drive);
     if (rc == 1) {                               /* inserted: menu closes, the Amiga goes on */
         osd_set_open(0);
@@ -3427,6 +3440,22 @@ static void flp_enter(void)
         return;
     }
     flp_msg = rc == -2 || rc == -20 || rc == -4 || rc == -5 ? rc : -1;
+}
+/* a letter: on to the next entry that begins with it, round the end */
+static void flp_letter(int code)
+{
+    static const char l1[] = "qwertyuiop", l2[] = "asdfghjkl", l3[] = "zxcvbnm";
+    char c = code >= 0x10 && code <= 0x19 ? l1[code - 0x10] : code >= 0x20 && code <= 0x28 ? l2[code - 0x20] :
+             code >= 0x31 && code <= 0x37 ? l3[code - 0x31] : 0;
+    int n = flp_n();
+    if (!c || flp_drive == FT_RESET) return;
+    for (int i = 1; i <= n; i++) {
+        int r = (flp_row + i) % n, e = flp_entry(r);
+        if (e < 0 || e >= bm_flp_count()) continue;
+        char x = bm_flp_name(e)[0];
+        if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+        if (x == c) { flp_row = r; if (flp_msg != -20) flp_msg = 0; return; }
+    }
 }
 static void flp_back(void)
 {
@@ -3566,7 +3595,7 @@ static void osd_enter(void)
         osd_learn_prev = bm_pad_raw;
         return;
     }
-    if (it == OI_PAD_INFO || it == OI_PAD_HELD || it == OI_PI_TEMP || it == OI_PI_MHZ || it == OI_FASTRAM || it == OI_EMURAM) return;
+    if (it == OI_PAD_INFO || it == OI_PAD_HELD || it == OI_PI_TEMP || it == OI_PI_MHZ || (it == OI_FASTRAM && !bm_osd_a500()) || it == OI_EMURAM) return;
     if (it == OI_HDFNEW) { bm_osd_hdfnew_start(); return; }
     if (it == OI_WLAN_NET) { wlan_open_list(); return; }
     if (it == OI_WLAN_STATE || it == OI_WLAN_ADDR || it == OI_WLAN_SMB || it == OI_WLAN_SMBPW) return;
@@ -3769,6 +3798,7 @@ int aga_osd_key(int code, int up)
         if (osd_direct == 1 && code - 1 < FT_RESET) { flp_drive = code - 1; flp_open(); }
         break;
     case 0x7e: case 0x7f: osd_set_open(0); break;                /* F12, F11 close */
+    default: if (osd_direct == 1) flp_letter(code); break;
     }
     return 1;
 }
@@ -4106,10 +4136,12 @@ static void flp_draw(const struct osd_fb *f)
                    orange = 0xFFFF8800u, sel_fg = 0xFF0055AAu;
     const int cw = OSD_CW, ch = OSD_CH;
     const int en = osd_en();
-    const int ndf = FT_RESET, reset_tab = flp_drive == FT_RESET;
+    const int ndf = FT_RESET, reset_tab = flp_drive == FT_RESET, whd_tab = flp_drive == FT_WHD;
     const char *help = reset_tab ? (en ? "<> drive  Enter reset  Esc close" : "<> Laufwerk  Enter Reset  Esc zu")
+                       : whd_tab ? (en ? "<> drive  Enter start  A-Z jump  Esc close" : "<> Laufwerk  Enter Start  A-Z springt  Esc zu")
                                  : (en ? "<> drive  Enter  Backspace up  Esc close" : "<> Laufwerk  Enter  Ruecktaste hoch  Esc zu");
-    int need = (ndf * 5 + 8) * cw + 24 * cw;                 /* tabs and the folder */
+    const int tabs = ndf * 5 + 17;                           /* their width, RESET and WHDLOAD too */
+    int need = tabs * cw + 15 * cw;                          /* tabs and the folder */
     int nh = (osd_len(help) + 2) * cw;
     if (nh > need) need = nh;
     int w = f->w / 2;
@@ -4138,10 +4170,13 @@ static void flp_draw(const struct osd_fb *f)
         osd_fill(f, tx - cw, ty - 1, 1, ch, dim);
         if (reset_tab) osd_fill(f, tx - cw / 2, ty - 1, 6 * cw, ch, white);
         osd_text(f, tx, ty, "RESET", reset_tab ? sel_fg : dim);
+        tx += 7 * cw;
+        if (whd_tab) osd_fill(f, tx - cw / 2, ty - 1, 8 * cw, ch, white);
+        osd_text(f, tx, ty, "WHDLOAD", whd_tab ? sel_fg : dim);
     }
     if (!reset_tab) {   /* the folder, right; its end if it is long */
         const char *d = bm_flp_dir();
-        int l = osd_len(d), room = cols - (ndf * 5 + 8);
+        int l = osd_len(d), room = cols - tabs;
         if (room > 4) {
             if (l > room) d += l - room, l = room;
             osd_text(f, x + w - cw - l * cw, ty, d, dim);
@@ -4154,6 +4189,7 @@ static void flp_draw(const struct osd_fb *f)
         char info[80]; int k = 0;
         const char *v;
         if (reset_tab) v = en ? "Restart the Amiga (reset)" : "Amiga neu starten (Reset)";
+        else if (whd_tab) v = en ? "Start a game (.lha in amiga/whdload)" : "Spiel starten (.lha in amiga/whdload)";
         else { const char *in = flp_in(); v = in[0] ? in : "-"; }
         for (; *v && k < cols && k < 79; v++) info[k++] = *v;
         info[k] = 0;
@@ -4176,7 +4212,11 @@ static void flp_draw(const struct osd_fb *f)
             for (; *v; v++) t[m++] = *v;
         } else {
             int e = flp_entry(r);
-            if (e == FLP_UP) { t[m++] = '.'; t[m++] = '.'; }
+            if (whd_tab && e >= bm_flp_count()) {
+                const char *v = en ? "No .lha files here" : "Keine .lha-Dateien hier";
+                for (; *v; v++) t[m++] = *v;
+                col = dim;
+            } else if (e == FLP_UP) { t[m++] = '.'; t[m++] = '.'; }
             else if (e == FLP_EJECT || e == FLP_NEW) {
                 const char *v = e == FLP_EJECT ? (en ? "< eject >" : "< auswerfen >")
                                                : (en ? "< new blank disk >" : "< neue leere Diskette >");
@@ -4204,6 +4244,8 @@ static void flp_draw(const struct osd_fb *f)
         flp_msg == 2  ? (en ? "Ejected" : "Ausgeworfen") :
         flp_msg == 4  ? (en ? "Blank disk made - Enter inserts it" : "Leere Diskette angelegt - Enter legt sie ein") :
         flp_msg == -2 ? (en ? "Disk was written - it stays in" : "Diskette beschrieben - bleibt drin") :
+        flp_msg == -6 ? (en ? "WHDLoad is missing: amiga/sys/whdload/C" : "WHDLoad fehlt: amiga/sys/whdload/C") :
+        flp_msg == -7 ? (en ? bm_osd_a500() ? "Needs Kickstart 2.0 (A500) in amiga/rom" : "Needs Kickstart 2.0 or newer in amiga/rom" : bm_osd_a500() ? "Braucht Kickstart 2.0 (A500) in amiga/rom" : "Braucht Kickstart 2.0 oder neuer in amiga/rom") :
         flp_msg == -20? (en ? "SD card busy - press F12 again" : "SD-Karte belegt - F12 nochmal") :
         flp_msg == -4 ? (en ? "No memory for the disk - eject first" : "Kein Speicher - erst auswerfen") :
         flp_msg == -5 ? (en ? "Not an 880 KB ADF" : "Kein ADF mit 880 KB") :
@@ -4649,7 +4691,7 @@ static void osd_draw(const struct osd_fb *f)
                 /* v1.10: values the menu only shows (temperature, clock, CPU,
                    Fast RAM, ...) greyed and without the < > */
                 int ro = it == OI_CPU ||
-                         it == OI_FASTRAM || it == OI_EMURAM || it == OI_HDINFO || it == OI_KBINFO ||
+                         (it == OI_FASTRAM && !bm_osd_a500()) || it == OI_EMURAM || it == OI_HDINFO || it == OI_KBINFO ||
                          it == OI_KBTIME || it == OI_PAD_INFO || it == OI_PAD_HELD || it == OI_PI_TEMP ||
                          it == OI_PI_MHZ || it == OI_BT_STATE || it == OI_WLAN_NET || it == OI_WLAN_STATE || it == OI_WLAN_ADDR ||
                          it == OI_WLAN_SMB || it == OI_WLAN_SMBPW ||

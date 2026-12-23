@@ -245,6 +245,7 @@ void     aga_disk_eject(aga_t *a, int drive);
 int      aga_disk_inserted(const aga_t *a, int drive);
 int      aga_disk_active(const aga_t *a);
 const uint8_t *aga_disk_image(const aga_t *a, int drive, uint32_t *size, int *dirty);
+int aga_disk_motor(const aga_t *a);             /* any drive with a disk is turning */
 int aga_disk_take_dirty(aga_t *a, int drive, int need_idle, uint8_t *out, uint32_t max,
                         uint32_t *size, uint8_t *bits);
 /* drive control lines: mirror CIA-B PRB writes; substitute CIA-A PRA bits 2-5 when it returns 1 */

@@ -252,7 +252,7 @@ if true; then
         mmd -i "$D" ::pi4000 ::pi4000/daten
     fi
     mmd -i "$D" "$R/amiga" 2>/dev/null || true
-    for subdir in rom adf config hdf hdd iso splash scr; do
+    for subdir in rom adf config hdf hdd iso splash scr whdload; do
         mmd -i "$D" "$R/amiga/$subdir" 2>/dev/null || true
     done
     # Kurze Hinweise in jedem Ordner (wie bei BMCA)

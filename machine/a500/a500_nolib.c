@@ -1,8 +1,7 @@
-/* 2W_Amiga: made by nolib.sh - names Moira links against but never uses here.
+/* 2W_Amiga: made by nolib.sh - names Moira links against but never uses here (68000 and 68010 only).
  * Weak: whatever the kernel itself has goes first.
  * SPDX-License-Identifier: GPL-2.0-only */
 __asm__(".text\na500_nolib_: b a500_nolib\n"
-".weak _ZN5moira5Moira15createJumpTableILNS_4CoreE1EEEvNS_8CPUModelEbb\n_ZN5moira5Moira15createJumpTableILNS_4CoreE1EEEvNS_8CPUModelEbb: b a500_nolib_\n"
 ".weak _ZN5moira5Moira15createJumpTableILNS_4CoreE2EEEvNS_8CPUModelEbb\n_ZN5moira5Moira15createJumpTableILNS_4CoreE2EEEvNS_8CPUModelEbb: b a500_nolib_\n"
 ".weak _ZNKSt13runtime_error4whatEv\n_ZNKSt13runtime_error4whatEv: b a500_nolib_\n"
 ".weak _ZNKSt5ctypeIcE13_M_widen_initEv\n_ZNKSt5ctypeIcE13_M_widen_initEv: b a500_nolib_\n"

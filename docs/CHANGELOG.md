@@ -2,6 +2,14 @@
 
 Newest version at the top. Each section can be copied as it is into the text of a release.
 
+## Next (this fork)
+
+- **F12 → WHDLOAD: WHDLoad games straight from their .lha**, without Workbench. Put the archives into `amiga/whdload` (folders are fine), F12, Left to WHDLOAD, Enter: the Pi restarts into the game **on the machine set in F11**: the A4000, or the cycle-exact A500 with its saved chip and fast RAM, CPU speed and chipset. F10 ends the game and resets the Amiga to the Kickstart's hand; F11 → Restart starts the usual one. On the A500 a WHDLOAD start has a 68010 in the socket (WHDLoad needs its VBR for the quit key) and, if the Kickstart set is older than 2.0, a 2.0x from `amiga/rom` for the game's time only. The archive is unpacked once into `amiga/sys/whdgames`, where saved games stay; the icon's tool types count. Kickstarts for games that need one are taken from `amiga/rom` (1.2, 1.3, 2.04, 3.0 A1200, 3.1). WHDLoad itself and the .RTB files belong into `amiga/sys/whdload` (docs/SETUP.md). A letter key jumps in the list.
+- **F12: eject leaves the window open.**
+- The keyboard's lights are sent again every 2 s: some wireless keyboards put them out to save power.
+- **Fast RAM for the A500**: F11 → Memory → Fast RAM, none, 1, 2, 4 or 8 MB (then Save, which restarts). A Zorro II board that Kickstart 1.3 and later find by themselves; the 68000 gets it at its full speed, so 14 and 28 MHz are worth it: the same code is 2 and 4 times as fast there, in chip RAM hardly at all. Programs that keep a 28 or 56 MHz 68000 busy all the time may be too much for a Zero 2 W. Tested on the PC and in QEMU, not yet on a Pi.
+- **The USB keyboard's lights show the Amiga's**, in the A1200's order: Num Lock = H. DISK, Caps Lock = F. DISK, Scroll Lock = POWER (Pi 3 family and Zero 2 W). `kb_leds=off` in `bm-amiga.ini` switches it off. See [LEDS.md](LEDS.md).
+
 ## v1.57-a500.1 (this fork)
 
 - **F12 no longer stands still for seconds while the log is on** (`amiga/sys/log.txt`), A500: the log kept two copies of its file in memory. The A500 kernel had no room for them and wrote the whole file anew every 5 to 10 seconds, and F12 waited for the card - longer the longer the session. Now only what is new is written, without the copies (`bm_log.c`). The kernel's own messages are in the A500's log again. Without a `log.txt` nothing changes. Tested on the PC and in QEMU, not yet on a Pi.

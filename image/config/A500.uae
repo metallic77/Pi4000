@@ -6,6 +6,8 @@
 ;   ntsc                false = PAL (50 Hz), true = NTSC (60 Hz)
 ;   chipset             ocs or ecs
 ;   chipmem_size        1 = 512 KB, 2 = 1 MB (then the chipset is ecs)
+;   fastmem_size        fast RAM in MB: 0, 1, 2, 4 or 8 (Zorro II). The only memory
+;                       a faster 68000 does not have to wait for
 ;   cpu_multiplier      2 = 68000 at 7 MHz (A500), 4 = 14, 8 = 28, 16 = 56.
 ;                       Chip and slow RAM stay as slow as they are
 ;   nr_floppies         drives connected, 1 to 4

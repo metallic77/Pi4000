@@ -268,6 +268,15 @@ int aga_disk_active(const aga_t *a)
     return 0;
 }
 
+/* the motor of any drive runs: the F. DISK light */
+int aga_disk_motor(const aga_t *a)
+{
+    if (!a->dsk) return 0;
+    for (int i = 0; i < AGA_MAX_DRIVES; i++)
+        if (a->dsk->drv[i].inserted && a->dsk->drv[i].motor) return 1;
+    return 0;
+}
+
 /* Pi4000: the written tracks of a drive, for saving them to the ADF file.
    need_idle: only when the motor is off and no disk DMA runs. Copies the
    image to out (size bytes), the track bits to bits[22], clears both

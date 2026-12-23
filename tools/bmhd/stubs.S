@@ -14,10 +14,18 @@ romtag:
         .word   0x4AFC                  | rt_MatchWord
         .long   romtag                  | rt_MatchTag
         .long   endskip                 | rt_EndSkip
+#ifdef BMHD_A500
+        .byte   0x81                    | in the ROM space at $F00000: exec finds and starts it
+#else
         .byte   0x80                    | rt_Flags: RTF_AUTOINIT
+#endif
         .byte   1                       | rt_Version
         .byte   3                       | rt_Type: NT_DEVICE
+#ifdef BMHD_A500
+        .byte   20                      | rt_Pri: after expansion.library, before the strap
+#else
         .byte   0                       | rt_Pri
+#endif
         .long   devname                 | rt_Name
         .long   idstring                | rt_IdString
         .long   inittab                 | rt_Init

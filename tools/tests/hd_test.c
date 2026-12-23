@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include "../../machine/arm/bm_fat.h"
 #include "../../machine/arm/bm_hd.h"
+int bm_whd_active;                           /* bm_whd.c: no game here */
 extern FILE *sd_img;
 void *tlsf;
 uintptr_t vid_base;      /* bm_hd_map: no RTG card memory in the test */

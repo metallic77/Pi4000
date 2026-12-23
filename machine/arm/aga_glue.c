@@ -4106,6 +4106,7 @@ int aga_disk_drive_dirty(int drive)
     return dirty;
 }
 /* Pi4000: written tracks of a drive for bm_cfg's ADF saving (see disk.c) */
+int aga_floppy_turning(void) { return aga && aga_disk_motor(aga); }   /* bm_led.c */
 int aga_disk_writeback_take(int drive, int need_idle, uint8_t *out, uint32_t max,
                             uint32_t *size, uint8_t *bits)
 {

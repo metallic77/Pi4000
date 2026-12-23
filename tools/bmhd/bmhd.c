@@ -46,7 +46,11 @@ extern void init_stub(void), functab(void);
 const APTR inittab[4] = { (APTR)sizeof(struct BMHDDev), (APTR)functab, 0, (APTR)init_stub };
 
 /* the kernel writes the page's address over this when it loads the device */
+#ifdef BMHD_A500
+#define bmhd_page 0xF40000u             /* always there (machine/a500/a500_core.h) */
+#else
 volatile ULONG bmhd_page = BMHD_PLACEHOLDER;
+#endif
 
 /* ---- tiny helpers --------------------------------------------------------- */
 
@@ -1131,6 +1135,9 @@ static void mount_usb(struct BMHDDev *d, struct Library *eb)
    automatic"): ODFileSystem from inside this driver, on unit 4, as the
    entry DOSDrivers/CD0 of tools/cd-rom would mount it. For a fresh
    installation from CD, from any Install floppy. Never booted from. */
+#ifdef BMHD_A500                           /* the file system is a 68020 program */
+static void mount_cd(struct BMHDDev *d, struct Library *eb) { (void)d; (void)eb; }
+#else
 extern const ULONG odfs_hunks[], odfs_end[];
 static void mount_cd(struct BMHDDev *d, struct Library *eb)
 {
@@ -1161,6 +1168,7 @@ static void mount_cd(struct BMHDDev *d, struct Library *eb)
     d->mounted++;
     dbg("[BMHD] CD0 mounted (ODFileSystem, unit 4)\n");
 }
+#endif
 
 /* ---- device entry points (called through stubs.S) ------------------------- */
 
@@ -1231,8 +1239,10 @@ struct BMHDDev *dev_init(struct BMHDDev *d, BPTR seg)
     }
     d->mb->reserved[2] = 0;          /* v1.31: Forbid() until the kernel says AmigaOS is up */
     d->cd_seen = d->cd_ua = d->mb->cd.changes;   /* v1.42: the disc in at power-on is no change */
+#ifndef BMHD_A500
     rtg_install(d->mb);              /* uaegfx.card (rtg.c), before the drives */
     net_install(d->mb);              /* v1.43: uaenet.device (net.c) */
+#endif
     ULONG n = d->mb->units;
     dbg("[BMHD] page at "); dbg_hex(page); dbg(", units "); dbg_hex(n); dbg("\n");
     if (!n && !(d->mb->reserved[0] & BMHD_OPT_CD0) && !d->mb->usb.present) { d->mb->reserved[1] = 0x8000u; return d; }

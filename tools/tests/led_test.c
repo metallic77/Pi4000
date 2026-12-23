@@ -8,6 +8,7 @@ int bm_led_pin_ok(int p);
 int bm_led_power_level(int running, int filter_lit, int dim, uint64_t t, uint64_t f);
 int bm_led_disk_level(uint64_t last_req, uint64_t t, uint64_t f);
 int bm_led_wlan_level(int connected, uint32_t frames, uint64_t t, uint64_t f);
+uint8_t bm_led_keyboard_bits(int running, int floppy, uint64_t last_req, uint64_t t, uint64_t f);
 void kprintf(const char *fmt, ...) { (void)fmt; }
 volatile uint64_t bm_hd_last_req;
 int bm_osd_off_state(void) { return 0; }
@@ -24,6 +25,10 @@ int main(void)
     check(bm_led_pin_ok(23) && bm_led_pin_ok(2) && bm_led_pin_ok(27), "Pins 2, 23, 27 erlaubt");
     check(!bm_led_pin_ok(0) && !bm_led_pin_ok(1) && !bm_led_pin_ok(14) && !bm_led_pin_ok(15) && !bm_led_pin_ok(28) && !bm_led_pin_ok(34) && !bm_led_pin_ok(-1),
           "Pins 0, 1, 14, 15, 28, 34 gesperrt");
+    check(bm_led_keyboard_bits(1, 0, 0, 9 * f, f) == 4, "Tastatur: nur POWER (Scroll)");
+    check(bm_led_keyboard_bits(1, 1, 0, 9 * f, f) == 6, "Tastatur: Diskette = Caps");
+    check(bm_led_keyboard_bits(1, 0, 9 * f, 9 * f + f / 10, f) == 5 && bm_led_keyboard_bits(1, 0, 9 * f, 9 * f + f / 7, f) == 4, "Tastatur: Festplatte = Num, 125 ms");
+    check(bm_led_keyboard_bits(0, 1, 9 * f, 9 * f, f) == 0, "Tastatur: ausgeschaltet = dunkel");
     int on = 0, n = 0;
     for (uint64_t t = 0; t < f; t += f / 10000, n++) on += bm_led_power_level(1, 0, 1, t, f);
     check(on * 100 / n >= 20 && on * 100 / n <= 30, "Power gedimmt (Filter aus): etwa ein Viertel der Zeit an");

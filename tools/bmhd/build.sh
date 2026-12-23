@@ -15,3 +15,4 @@ $CC $FLAGS -c net_stubs.S -o build/net_stubs.o
 $CC $FLAGS -fno-tree-loop-distribute-patterns -c net.c -o build/net.o
 m68k-linux-gnu-ld -q -T bmhd.ld -o build/bmhd.elf build/stubs.o build/bmhd.o build/rtg_stubs.o build/rtg.o build/net_stubs.o build/net.o build/odfs.o
 python3 elf2hunk.py build/bmhd.elf build/bmhd.device ../../machine/Emu68/src/boards/bmhd.device.h bmhd_device
+sh build_a500.sh

@@ -54,6 +54,7 @@ int  bm_osd_ecs(void);       void bm_osd_ecs_set(int on);
 int  bm_osd_ntsc(void);      void bm_osd_ntsc_set(int on);
 int  bm_osd_chip_kb(void);   void bm_osd_chip_step(int dir);
 int  bm_osd_z3_mb(void);     void bm_osd_z3_step(int dir);
+int  bm_osd_fast_mb(void);   void bm_osd_fast_step(int dir);   /* the A500's fast RAM */
 int  bm_osd_lang_en(void);   void bm_osd_lang_set(int en);
 int  bm_osd_sd_ok(void);                   /* settings can be saved        */
 int  bm_osd_sd_err(void);                  /* why not (diagnosis)          */

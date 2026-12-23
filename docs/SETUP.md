@@ -170,6 +170,29 @@ Games on floppy start from the drive. Many expect a slower Amiga: set
 switch **Floppy turbo** off if one does not load. Games installed on the hard
 disk with WHDLoad cause the least trouble.
 
+**WHDLoad games without Workbench (F12 → WHDLOAD):** copy the `.lha` files into
+`amiga/whdload` (names up to 95 characters). F12, Left, choose, Enter: the Pi
+restarts into the game. **F10** ends it: the Amiga resets and shows the hand of
+its Kickstart. From there F12 starts the next game or puts a floppy in, and
+F11 → Restart brings the usual Amiga (or the A500) back. It needs once:
+
+- `amiga/rom`: Kickstart 2.04 or newer, and `kick13.rom` for the games that ask
+  for it (the names do not matter). **The A500 needs one made for a 68000**:
+  2.04, 2.05 or the 3.1 of the A500/A600, not that of an A1200 or A4000.
+- `amiga/sys/whdload/C/WHDLoad`, from whdload.de.
+- `amiga/sys/whdload/Devs/Kickstarts/`: the `kick*.RTB` files of the Aminet
+  archive `util/boot/skick346.lha`. The Kickstarts themselves are put there by
+  Pi4000.
+
+The game is unpacked at its first start into `amiga/sys/whdgames` and stays
+there with its saved games; it needs that room on the card. Options come from
+the tool types of its icon.
+
+The game runs on the machine set in F11. The A500 keeps its memory and speed;
+WHDLoad needs more than the game itself, so give it 1 MB chip and some fast RAM
+(F11 → System), or it says that there is not enough. Games for the 68020 or AGA
+need the A4000.
+
 **CPU speed per game (v1.52):** the Shell command `CPUSpeed` sets the same
 speeds as the menu. Copy it once from `amiga/hdd/tools/cpuspeed` to `C:`
 (make the folder `tools` a drive first: F11 → Drives → a free DH → `[tools]`).

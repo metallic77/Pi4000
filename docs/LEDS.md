@@ -1,3 +1,13 @@
+# LEDs
+
+## The keyboard's lights (this fork, Pi 3 and Zero 2 W)
+
+The three lights of a USB keyboard show those of the Amiga 1200, in the same
+order: **Num Lock = H. DISK**, **Caps Lock = F. DISK** (a drive's motor runs),
+**Scroll Lock = POWER**. The Amiga 500 has no hard disk here, so H. DISK stays
+dark there. They no longer show the lock keys; Caps Lock itself works as
+before. `kb_leds=off` in `amiga/dat/bm-amiga.ini` leaves the lights alone.
+
 # LEDs in your own case (v1.54)
 
 Pi4000 can light three LEDs on the Pi's GPIO pins – for a case with its own

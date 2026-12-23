@@ -89,7 +89,26 @@ int bm_led_wlan_level(int connected, uint32_t frames, uint64_t t, uint64_t f)
     return t >= dark_until;
 }
 
+/* The keyboard's three lights as the A1200's, in its order from the top:
+   Num Lock = H. DISK, Caps Lock = F. DISK (a motor turns), Scroll Lock =
+   POWER. The bits are those of the HID output report. A keyboard's light
+   cannot be dimmed, so POWER does not show the audio filter. */
+uint8_t bm_led_keyboard_bits(int running, int floppy, uint64_t last_req, uint64_t t, uint64_t f)
+{
+    if (!running) return 0;
+    return (uint8_t)((last_req && t - last_req < f / 8 ? 1u : 0u) | (floppy ? 2u : 0u) | 4u);
+}
+
 #ifndef BM_LED_HOST_TEST
+volatile int bm_kb_leds = 1;                     /* bm-amiga.ini kb_leds=off: the lights stay as they are */
+/* core 1 (USB): what the keyboard should show now, -1 = leave it alone */
+int bm_led_keyboard(void)
+{
+    extern int aga_floppy_turning(void);
+    if (!bm_kb_leds) return -1;
+    return bm_led_keyboard_bits(bm_osd_off_state() != 2, aga_floppy_turning(), bm_hd_last_req, now_ticks(), freq());
+}
+
 void bm_led_service(void)
 {
 #ifdef AGA_PI5
